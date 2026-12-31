@@ -1,0 +1,17 @@
+# Compilación
+/target/
+*.exe
+*.log
+
+# Ajustes de cada persona, que la barra guarda junto al .exe
+/BetterTask.*
+/BetterTask-*
+
+# Copias de versiones y pruebas
+/copias/
+/capturas/
+/pruebas/
+/esquina de arriba*/
+accion.txt
+elige.txt
+medidas.txt

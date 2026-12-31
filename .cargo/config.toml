@@ -1,0 +1,9 @@
+# Se compila sin Visual Studio ni MinGW, solo con lo que trae rustup:
+#   rustup target add x86_64-pc-windows-gnullvm
+#   rustup component add rust-mingw-x86_64-pc-windows-gnullvm
+[build]
+target = "x86_64-pc-windows-gnullvm"
+
+[target.x86_64-pc-windows-gnullvm]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes", "-Ctarget-feature=+crt-static"]
