@@ -1,6 +1,7 @@
 # Compilación
 /target/
 *.exe
+!/instalador/BetterTask-Instalador.exe
 *.log
 
 # Ajustes de cada persona, que la barra guarda junto al .exe

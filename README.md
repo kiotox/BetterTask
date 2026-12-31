@@ -6,7 +6,7 @@ Barra de tareas minimalista para Windows 11, escrita en Rust, con su menú de in
 
 ## Instalar
 
-1. Baja `BetterTask-Instalador.exe` de la [última versión](https://github.com/kiotox/BetterTask/releases/latest) y ábrelo.
+1. Baja [`BetterTask-Instalador.exe`](https://github.com/kiotox/BetterTask/raw/main/instalador/BetterTask-Instalador.exe) y ábrelo.
 2. Elige si quieres que se inicie con Windows y pulsa **Instalar**.
 
 No pide permisos de administrador: se instala solo para tu usuario, en `%LOCALAPPDATA%\Programs\BetterTask`, con un acceso en el menú de inicio. El instalador no está firmado, así que Windows puede avisar de que no lo reconoce: **Más información** → **Ejecutar de todas formas**.
@@ -164,7 +164,7 @@ rustup component add rust-mingw-x86_64-pc-windows-gnullvm
 cargo build --release
 ```
 
-El resultado queda en `target\x86_64-pc-windows-gnullvm\release\BetterTask.exe`. El instalador es ese mismo archivo con otro nombre: cópialo como `BetterTask-Instalador.exe`.
+El resultado queda en `target\x86_64-pc-windows-gnullvm\release\BetterTask.exe`. El instalador es ese mismo archivo con otro nombre: cópialo como `instalador\BetterTask-Instalador.exe`.
 
 `cargo test` pasa las pruebas. `cargo build --release --features prueba --target-dir target\prueba` crea una versión para probar el aspecto: sale solo en el último monitor (o en el que diga `BETTERTASK_MONITOR`: un número o `todos`) y no toca la barra original.
 
