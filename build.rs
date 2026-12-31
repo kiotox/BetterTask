@@ -1,20 +1,29 @@
 //! Graba en el `.exe` los datos que enseña Windows en Propiedades → Detalles.
-//! El número sale de `Cargo.toml`. El `.res` se escribe aquí mismo porque rustup no trae
+//! El número sale de `Cargo.toml`; el icono, de `recursos/BetterTask.ico`. El `.res` se escribe aquí mismo porque rustup no trae
 //! compilador de recursos; lld lo enlaza tal cual.
 
 use std::path::Path;
 
 const SPANISH: u16 = 0x0C0A;
 const UTF16: u16 = 1200;
+const ICON: &str = "recursos/BetterTask.ico";
+
+// Tipos de recurso de Windows
+const RT_ICON: u16 = 3;
+const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={ICON}");
     let version = env("CARGO_PKG_VERSION");
     let part = |name: &str| env(name).parse::<u16>().expect("versión no numérica");
     let numbers = [part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"), 0];
 
     let path = Path::new(&env("OUT_DIR")).join("version.res");
-    std::fs::write(&path, res(&version_info(numbers, &version))).expect("no se pudo escribir version.res");
+    let mut entries = icon(&std::fs::read(ICON).expect("falta el icono"));
+    entries.push((RT_VERSION, 1, version_info(numbers, &version)));
+    std::fs::write(&path, res(&entries)).expect("no se pudo escribir version.res");
     println!("cargo:rustc-link-arg-bins={}", path.display());
 }
 
@@ -22,13 +31,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("falta {name}"))
 }
 
-/// Archivo `.res`: una entrada vacía obligatoria y la de tipo VERSIONINFO (16) con id 1.
-fn res(data: &[u8]) -> Vec<u8> {
+/// Archivo `.res`: una entrada vacía obligatoria y las que se le dan, con su tipo y su id.
+fn res(entries: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (kind, id, flags, lang, data) in [(0u16, 0u16, 0u16, 0u16, &[][..]), (16, 1, 0x30, SPANISH, data)] {
+    let empty = (0, 0, Vec::new());
+    for (n, (kind, id, data)) in std::iter::once(&empty).chain(entries).enumerate() {
+        let (flags, lang) = if n == 0 { (0, 0) } else { (0x30, SPANISH) };
         out.extend((data.len() as u32).to_le_bytes());
         out.extend(32u32.to_le_bytes());
-        push(&mut out, &[0xFFFF, kind, 0xFFFF, id]);
+        push(&mut out, &[0xFFFF, *kind, 0xFFFF, *id]);
         out.extend(0u32.to_le_bytes());
         push(&mut out, &[flags, lang]);
         out.extend([0; 8]);
@@ -36,6 +47,24 @@ fn res(data: &[u8]) -> Vec<u8> {
         align(&mut out);
     }
     out
+}
+
+/// Cada tamaño del `.ico` va en su recurso, y otro más dice cuáles hay. El índice es el del
+/// archivo, con el id de cada uno en lugar de su sitio.
+fn icon(ico: &[u8]) -> Vec<(u16, u16, Vec<u8>)> {
+    let number = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([ico[4], ico[5]]);
+    let mut group = ico[..6].to_vec();
+    let mut entries = Vec::new();
+    for n in 0..count {
+        let at = 6 + 16 * n as usize;
+        let (size, start) = (number(at + 8), number(at + 12));
+        entries.push((RT_ICON, n + 1, ico[start..start + size].to_vec()));
+        group.extend(&ico[at..at + 12]);
+        push(&mut group, &[n + 1]);
+    }
+    entries.push((RT_GROUP_ICON, 1, group));
+    entries
 }
 
 fn version_info(v: [u16; 4], version: &str) -> Vec<u8> {

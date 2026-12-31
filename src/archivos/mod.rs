@@ -12,7 +12,7 @@ mod icons;
 mod ops;
 mod order;
 mod prefs;
-mod shell;
+pub mod shell;
 mod view;
 
 use std::ffi::OsString;
@@ -36,7 +36,7 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// vuelva a llamarnos.
 fn give_up() {
     if cfg!(not(feature = "prueba")) && !SHOWN.swap(true, Ordering::Relaxed) {
-        crate::wine::remove();
+        crate::sistema::wine::remove();
         let _ = Command::new("explorer.exe").arg("shell:MyComputerFolder").spawn();
     }
 }

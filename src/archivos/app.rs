@@ -30,7 +30,7 @@ use super::order::{arrange, bands, By, Shape, View};
 use super::prefs::{log, Prefs, Theme};
 use super::shell::{self, Choice, Drive, Picked, Place, Watch};
 use super::view::{cut, fonts, inside, rect, tip, Fonts, Palette, TABS};
-use crate::paint::{Bitmap, Painter, Rect};
+use crate::comun::paint::{Bitmap, Painter, Rect};
 
 const WM_WATCH: u32 = WM_APP + 2;
 /// Solo en pruebas: un arrastre descrito en un archivo.

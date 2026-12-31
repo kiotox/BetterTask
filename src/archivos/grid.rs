@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::order::View;
-use crate::paint::Rect;
+use crate::comun::paint::Rect;
 
 pub struct Band {
     pub name: Arc<str>,

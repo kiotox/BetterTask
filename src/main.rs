@@ -1,37 +1,11 @@
 #![windows_subsystem = "windows"]
 
-mod anim;
-mod app;
 mod archivos;
-mod calendar;
-mod card;
-mod catalog;
-mod control;
-mod front;
-mod gfx;
-mod guard;
-mod helper;
-mod icons;
-mod media;
-mod net;
-mod notices;
-mod order;
-mod paint;
-mod perf;
-mod pins;
-mod places;
-mod power;
-mod quick;
-mod screens;
-mod settings;
-mod start;
-mod startup;
-mod taskbar;
-mod tray;
-mod util;
-mod wine;
-mod winkey;
-mod winlist;
+mod barra;
+mod comun;
+mod inicio;
+mod paneles;
+mod sistema;
 
 use std::time::Duration;
 
@@ -48,6 +22,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
 
+use barra::{app, winlist};
+use comun::{icons, util};
+use inicio::catalog;
+use paneles::notices;
+use sistema::{guard, instalador, startup, taskbar};
 
 fn main() {
     // También para el vigilante: al devolver el espacio de trabajo usa píxeles reales.
@@ -85,9 +64,13 @@ fn main() {
         Some(startup::BY_TASK) => startup::by_task(),
         // Solo la escribe, para poder crearla desde fuera
         Some("--tarea") => {
-            let written = args.get(1).is_some_and(|to| startup::write_task(to.as_ref()).is_ok());
+            let written = args.get(1).is_some_and(|to| std::env::current_exe().and_then(|exe| startup::write_task(&exe, to.as_ref())).is_ok());
             std::process::exit(if written { guard::DONE } else { guard::FAILED });
         }
+        Some("--instalar") => std::process::exit(instalador::install(&args[1..])),
+        Some("--desinstalar") => std::process::exit(instalador::uninstall(&args[1..])),
+        // El instalador es este mismo programa con otro nombre
+        None if instalador::named() => std::process::exit(instalador::install(&[])),
         // La ha vuelto a abrir su vigilante, que sigue ahí
         Some("--vigilada") => std::process::exit(run(args.get(1).and_then(|p| p.parse().ok()))),
         _ => std::process::exit(run(None)),

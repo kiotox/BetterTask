@@ -13,7 +13,7 @@ use super::files::{Want, What};
 use super::icons::{mix, rgb, Glyph, FOLDER, PAGE, PLAIN};
 use super::order::{kind_name, By, View};
 use super::shell;
-use crate::paint::{Bitmap, Brush, Color, Painter, Rect};
+use crate::comun::paint::{Bitmap, Brush, Color, Painter, Rect};
 
 pub const TABS: f32 = 44.0;
 const ROAD: f32 = 48.0;

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::paint::{Bitmap, Color};
+use crate::comun::paint::{Bitmap, Color};
 
 pub fn rgb(hex: u32) -> Color {
     let c = |n: u32| ((hex >> n) & 0xff) as f32 / 255.0;
