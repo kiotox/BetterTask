@@ -16,3 +16,6 @@
 accion.txt
 elige.txt
 medidas.txt
+# Instrucciones locales de los agentes: no se suben
+/AGENTS.md
+/CLAUDE.md
