@@ -97,7 +97,7 @@ fn ask(hwnd: HWND) -> bool {
     is_front(hwnd)
 }
 
-fn nudge() {
+pub fn nudge() {
     let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
     unsafe {
         SendInput(&[input], size_of::<INPUT>() as i32);

@@ -4678,6 +4678,9 @@ fn press(windows: &[HWND], active: bool) -> Press {
     }
 }
 
+/// Clase de la ventana que deja Windows en la barra cuando un aviso de administrador espera.
+const UAC_WAITING: &str = "$$$Secure UAP Dummy Window Class For Interim Dialog";
+
 fn activate(hwnd: HWND) {
     if cfg!(feature = "prueba") {
         note(&format!("activar {}", winlist::title(hwnd)));
@@ -4692,8 +4695,12 @@ fn activate(hwnd: HWND) {
         return;
     }
     unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        // El aviso de administrador en espera es de un proceso del sistema: Windows no deja
+        // restaurarlo desde fuera, y en primer plano pero minimizado no se abre. Así sí
+        if IsIconic(hwnd).as_bool() && (crate::comun::util::class_name(hwnd) == UAC_WAITING || !ShowWindowAsync(hwnd, SW_RESTORE).as_bool()) {
+            front::nudge();
+            SwitchToThisWindow(hwnd, true);
+            return;
         }
         if front::bring(hwnd) {
             SetTimer(Some(CONTROLLER.get()), T_FRONT, front::WAIT_MS, None);
