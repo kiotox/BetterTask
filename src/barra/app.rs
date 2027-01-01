@@ -39,7 +39,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::barra::anim::{approach, dock, share, slots, spread, Content, Item, Tween, CLOCK, FIRST_APP, MEDIA, NET, PERF, POWER, QUICK, START, TRAY};
+use crate::barra::anim::{approach, dock, share, slots, spread, Content, Item, Tween, CLOCK, FIRST_APP, MEDIA, NET, PERF, POWER, QUICK, SOUND, START, TRAY};
 use crate::paneles::calendar::{self, Calendar};
 use crate::paneles::card::{self, Card, Kind, CARD_CLASS, TRAY_ICON};
 use crate::inicio::catalog;
@@ -56,6 +56,7 @@ use crate::barra::places::{self, Group, Place, Saved, Side, SIDES};
 use crate::inicio::power::{self, Power};
 use crate::paneles::quick::{self, Quick, Tab};
 use crate::barra::screens::{self, monitors, Screen};
+use crate::barra::sound;
 use crate::inicio::start::{Act, Start, What, START_CLASS};
 use crate::ajustes;
 use crate::comun::settings::{accent, centered, Config, Palette, ThemeMode};
@@ -183,6 +184,7 @@ const WM_LINKS: u32 = WM_APP + 6;
 const WM_QUICK: u32 = WM_APP + 7;
 const WM_NOTICES: u32 = WM_APP + 8;
 const WM_FAKE_MOUSE: u32 = WM_APP + 9;
+const WM_SOUND: u32 = WM_APP + 10;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
@@ -264,6 +266,8 @@ enum Ev {
     AskNotices,
     /// Las que hay.
     Notices(usize),
+    /// Otro volumen general o, si es cierto, otra salida.
+    Sound(bool),
     Quit,
 }
 
@@ -392,6 +396,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_LINKS => push(Ev::Links),
         WM_QUICK => push(Ev::Quick),
         WM_NOTICES => push(Ev::Notices(wp.0)),
+        WM_SOUND => push(Ev::Sound(wp.0 != 0)),
         WM_INPUT => {
             if winkey::input(lp) {
                 SetTimer(Some(hwnd), T_KEY, KEY_WAIT_MS, None);
@@ -926,6 +931,8 @@ struct Drag {
     active: bool,
     /// Orden de la barra al empezar, para poder cancelar.
     before: Vec<u32>,
+    /// Es el icono de sonido, que puede pasar del desplegable a una isla: dónde estaba.
+    sound: Option<Option<Group>>,
 }
 
 /// Iconos leídos por el ayudante.
@@ -978,6 +985,13 @@ struct State {
     quick: Quick,
     /// Notificaciones sin cerrar, para el contador.
     notices: usize,
+    /// Botón del que sale el panel de ajustes rápidos: el suyo o el de sonido.
+    quick_from: u32,
+    /// Isla en la que se ve el icono de sonido: la elegida o, al arrastrarlo, la que tiene debajo.
+    sound: Option<Group>,
+    /// Solo con el icono en una isla.
+    ear: Option<sound::Ear>,
+    speaker: &'static str,
     /// Punto de la tarjeta por el que va el ratón.
     card_at: (f32, f32),
     card: Card,
@@ -1090,6 +1104,7 @@ pub fn run() -> Result<()> {
         state.take_over();
         NETWORK_TARGET.store(controller.0 as isize, Ordering::Relaxed);
         state.apply_services();
+        state.hear();
         state.update_key();
         state.ask_notices();
         // La primera vez: así el menú ya se abre lleno
@@ -1143,6 +1158,10 @@ impl State {
             turned: 0,
             quick,
             notices: 0,
+            quick_from: QUICK,
+            sound: None,
+            ear: None,
+            speaker: sound::glyph((1.0, false)),
             card_at: (0.0, 0.0),
             card: Card::new()?,
             perf: Perf::new(),
@@ -1188,6 +1207,7 @@ impl State {
         let (apps, icons) = order::load();
         state.model.order = apps;
         tray::set_order(icons);
+        state.sound = state.config.sound;
         state.model.own_files = state.config.files;
         state.model.rescan();
         state.active = front::current();
@@ -1334,6 +1354,7 @@ impl State {
                     date: &self.date,
                     battery: &self.battery,
                     notices: if self.config.quick { self.notices } else { 0 },
+                    speaker: self.speaker,
                     scale: bar.scale,
                 };
                 lost |= self.gfx.draw(bar.hwnd, size, columns, &scene).is_err();
@@ -1540,8 +1561,9 @@ impl State {
         let Some(first) = self.bars.iter().find(|b| b.monitor == monitor) else { return };
         let (s, pad, shade, tall, margin, room) = (first.scale, first.pad, first.shade, first.tall, first.gap, first.room());
         let (floating, split) = (first.floating(), first.group != Group::Whole);
-        // Sin islas, el botón de encendido va con el reloj
+        // Sin islas, los botones de encendido y de sonido van con el reloj
         let power = self.config.power.map(|g| if split { g } else { Group::Status });
+        let sound = self.sound.map(|g| if split { g } else { Group::Status });
         let docked = self.config.docked;
         let whole = |v: f32| (v * s).round();
         let on = |yes: bool, v: f32| if yes { whole(v) } else { 0.0 };
@@ -1549,15 +1571,17 @@ impl State {
         let status = [
             (TRAY, on(c.tray, look.tray)),
             (NET, on(c.network, if c.speed { look.speed } else { look.net })),
+            (SOUND, on(sound == Some(Group::Status), look.quick)),
             (QUICK, whole(quick)),
             (CLOCK, whole(look.clock)),
             (POWER, on(power == Some(Group::Status), look.quick)),
         ];
-        let fixed = on(power == Some(Group::Left), look.quick);
+        let extra = [(SOUND, on(sound == Some(Group::Left), look.quick)), (POWER, on(power == Some(Group::Left), look.quick))];
+        let fixed = extra[0].1 + extra[1].1;
         let status_w: f32 = status.iter().map(|i| i.1).sum();
         let player = (on(self.player_shown, look.player), on(self.player_shown, PLAYER_MIN));
         let perf = (on(c.monitor, look.perf), on(c.monitor, PERF_MIN));
-        let last = (power == Some(Group::Apps)).then_some(POWER);
+        let last = [(SOUND, sound), (POWER, power)].into_iter().filter(|i| i.1 == Some(Group::Apps)).map(|i| i.0);
         let apps: Vec<u32> = std::iter::once(START).chain(self.model.apps.iter().map(|a| a.id)).chain(last).collect();
         let (count, slot) = (apps.len(), look.slot * s);
         let top = room.1 - margin - tall;
@@ -1691,7 +1715,7 @@ impl State {
             let (player_w, perf_w) = if places[0].is_none() { (spot.player, spot.perf) } else { share(wide[0] - fixed, player, perf) };
             let slot = wide[1] / count as f32;
             let rows = [
-                (Group::Left, row(start, &mut [(MEDIA, player_w), (PERF, perf_w), (POWER, fixed)].into_iter())),
+                (Group::Left, row(start, &mut [(MEDIA, player_w), (PERF, perf_w)].into_iter().chain(extra))),
                 (Group::Apps, row(start, &mut apps.iter().map(|id| (*id, slot)))),
                 (Group::Status, row(start, &mut status.into_iter())),
             ];
@@ -2697,7 +2721,10 @@ impl State {
     fn hold(&mut self, hwnd: HWND, id: u32, start: POINT, corner: (f32, f32)) {
         let grab = (start.x as f32 - corner.0, start.y as f32 - corner.1);
         let before = self.model.apps.iter().map(|a| a.id).collect();
-        self.drag = Some(Drag { hwnd, id, start, grab, active: false, before });
+        // Los números de la tarjeta son los de la bandeja, no los de la barra
+        let sound = if hwnd == self.card.hwnd { tray::system(id) == Some(tray::System::Sound) } else { id == SOUND };
+        let sound = sound.then_some(self.config.sound);
+        self.drag = Some(Drag { hwnd, id, start, grab, active: false, before, sound });
         capture(hwnd);
     }
 
@@ -2714,12 +2741,20 @@ impl State {
             item.lifted = false;
         }
         self.card.dragged = None;
+        if drag.active && drag.sound.is_some() {
+            self.bars.iter_mut().for_each(|b| b.hover = None);
+            self.show_sound(self.config.sound);
+        }
         Some(drag)
     }
 
     /// Termina el arrastre guardando el orden nuevo o volviendo al de antes.
     fn end_drag(&mut self, keep: bool) -> Result<()> {
+        let sound = self.sound;
         let Some(drag) = self.drop_drag().filter(|d| d.active) else { return Ok(()) };
+        if drag.sound.is_some() {
+            return self.drop_sound(sound, keep);
+        }
         if drag.hwnd == self.card.hwnd {
             if keep {
                 let ids: Vec<u32> = self.card.cells.iter().map(|c| c.tray).collect();
@@ -2765,16 +2800,24 @@ impl State {
                 }
             }
             if hwnd != self.card.hwnd {
+                let sound = drag.sound.is_some();
                 self.close_card();
                 if let Some(bar) = self.bar(hwnd) {
                     (bar.hover, bar.pressed, bar.revealed) = (None, None, Some(Instant::now()));
                     bar.set_flags();
                     if let Some(item) = bar.items.iter_mut().find(|i| i.id == id) {
-                        item.lifted = true;
+                        item.lifted = !sound;
                     }
                     hide_tip(bar.tooltip, hwnd);
                 }
+                if sound {
+                    self.open_flyout_near(hwnd);
+                }
             }
+        }
+        if let Some(home) = self.drag.as_ref().and_then(|d| d.sound) {
+            self.carry_sound(home);
+            return true;
         }
         let Some(grab) = self.drag.as_ref().map(|d| d.grab) else { return false };
         let (x, y) = (at.x as f32 - grab.0, at.y as f32 - grab.1);
@@ -2797,6 +2840,119 @@ impl State {
             self.sync();
         }
         true
+    }
+
+    /// El desplegable de la pantalla de esa isla, para poder devolver a él el icono de sonido.
+    fn open_flyout_near(&mut self, hwnd: HWND) {
+        let Some(monitor) = self.bars.iter().find(|b| b.hwnd == hwnd).map(|b| b.monitor) else { return };
+        let holds = |b: &&Bar| b.monitor == monitor && b.items.iter().any(|i| i.id == TRAY && i.shown);
+        if let Some(bar) = self.bars.iter().find(holds).map(|b| b.hwnd) {
+            let _ = self.open_card(bar, Kind::Tray);
+        }
+        // Se coge por el centro de su casilla
+        let half = card::TRAY_CELL * self.card.scale / 2.0;
+        if let Some(drag) = &mut self.drag {
+            drag.grab = (half, half);
+        }
+    }
+
+    /// Si el ratón está sobre el desplegable, con `margin` puntos alrededor.
+    fn over_flyout(&self, margin: f32) -> bool {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.card.hwnd, &mut r);
+        }
+        self.card.shows(Kind::Tray) && near(&r, mouse(), margin * self.card.scale)
+    }
+
+    /// Lleva el icono de sonido a lo que hay bajo el ratón: una isla o el desplegable. Se ve ya
+    /// como quedaría al soltarlo; lejos de todo, donde estaba.
+    fn carry_sound(&mut self, home: Option<Group>) {
+        let at = mouse();
+        let under = |b: &&Bar| b.visible && !b.empty && !b.tucked() && near(&b.zone(), at, 6.0 * b.scale);
+        let island = self.bars.iter().find(under).map(|b| (b.hwnd, b.group));
+        let id = tray::find(tray::System::Sound);
+        // Al entrar o salir el icono, la isla cambia de ancho y la tarjeta se mueve con ella: con
+        // menos margen iría y vendría
+        let flyout = island.is_none() && id.is_some() && self.over_flyout(40.0);
+        let to = match island {
+            Some((_, Group::Whole)) => home.or(Some(Group::Status)),
+            Some((_, group)) => Some(group),
+            None if flyout => None,
+            None => home,
+        };
+        if to != self.sound {
+            self.show_sound(to);
+            if self.card.shows(Kind::Tray) {
+                let _ = self.open_card(self.card.bar, Kind::Tray);
+            }
+        }
+        for bar in &mut self.bars {
+            let over = island.is_some_and(|i| i.0 == bar.hwnd);
+            bar.hover = over.then_some(SOUND);
+            bar.set_flags();
+            if over {
+                bar.revealed = Some(Instant::now());
+            }
+        }
+        self.card.dragged = None;
+        if let (Some(id), Some(grab), true) = (id, self.drag.as_ref().map(|d| d.grab), flyout) {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(self.card.hwnd, &mut r);
+            }
+            self.card.drag_to(id, (at.x - r.left) as f32 - grab.0, (at.y - r.top) as f32 - grab.1);
+        }
+    }
+
+    /// Enseña el icono de sonido en esa isla, o en ninguna, sin guardarlo todavía.
+    fn show_sound(&mut self, place: Option<Group>) {
+        self.sound = place;
+        self.sync();
+        self.bars.iter_mut().for_each(Bar::mark_all);
+    }
+
+    /// Termina el arrastre del icono de sonido.
+    fn drop_sound(&mut self, place: Option<Group>, keep: bool) -> Result<()> {
+        if keep {
+            if place.is_none() && self.over_flyout(40.0) {
+                let ids: Vec<u32> = self.card.cells.iter().map(|c| c.tray).collect();
+                tray::commit_order(&ids);
+                order::save(&self.model.order, &tray::order());
+            }
+            if place != self.config.sound {
+                self.config.sound = place;
+                self.config.save();
+            }
+            self.show_sound(place);
+        }
+        self.hear();
+        if self.card.shows(Kind::Tray) {
+            self.card.inside = self.over_flyout(0.0);
+            self.open_card(self.card.bar, Kind::Tray)?;
+            if !self.card.inside {
+                self.later(T_CARD_CLOSE, TRAY_CLOSE_MS);
+            }
+        }
+        self.later(T_HIDE, HIDE_AGAIN_MS);
+        Ok(())
+    }
+
+    /// Atiende al volumen general mientras el icono de sonido esté en una isla.
+    fn hear(&mut self) {
+        if self.config.sound.is_none() {
+            self.ear = None;
+            return;
+        }
+        if self.ear.is_none() {
+            self.ear = sound::Ear::new(CONTROLLER.get(), WM_SOUND);
+        }
+        let Some(level) = self.ear.as_ref().and_then(sound::Ear::level) else { return };
+        let speaker = sound::glyph(level);
+        if speaker != self.speaker {
+            self.speaker = speaker;
+            self.mark_item(SOUND);
+        }
     }
 
     /// Soltar lejos de la barra o de la tarjeta cancela.
@@ -2994,7 +3150,9 @@ impl State {
             Ev::Move(h, at) if h == hwnd => return Ok(self.drag_move(at)),
             Ev::Up(h, Button::Left, at) if h == hwnd => {
                 if active {
-                    let keep = self.dropped_inside(h, at);
+                    // El de sonido ya está donde se ve
+                    let sound = self.drag.as_ref().is_some_and(|d| d.sound.is_some());
+                    let keep = sound || self.dropped_inside(h, at);
                     self.end_drag(keep)?;
                     return Ok(true);
                 }
@@ -3039,7 +3197,7 @@ impl State {
             Kind::Media => MEDIA,
             Kind::Calendar => CLOCK,
             Kind::Power => POWER,
-            Kind::Quick => QUICK,
+            Kind::Quick => self.quick_from,
         };
         let Some(bar) = self.bars.iter().find(|b| b.hwnd == hwnd && b.visible && !b.tucked()) else { return Ok(()) };
         let Some(item) = bar.items.iter().find(|i| i.id == id && i.shown) else { return Ok(()) };
@@ -3067,6 +3225,8 @@ impl State {
                 let size = (TRAY_ICON * bar.scale).round() as i32;
                 let icons = tray::list()
                     .into_iter()
+                    // El que está en una isla no se repite
+                    .filter(|i| self.sound.is_none() || tray::system(i.id) != Some(tray::System::Sound))
                     .map(|i| (i.id, i.tip, i.icon.and_then(|icon| self.gfx.tray_icon(icon, size))))
                     .collect();
                 let zone = bar.zone();
@@ -3109,9 +3269,10 @@ impl State {
         Ok(())
     }
 
-    /// Abre el panel de ajustes rápidos por una de sus pestañas; con `mixer`, con el volumen de
-    /// cada programa desplegado.
-    fn open_quick(&mut self, hwnd: HWND, tab: Tab, mixer: bool) -> Result<()> {
+    /// Abre el panel de ajustes rápidos por una de sus pestañas, sobre el botón `from`; con
+    /// `mixer`, con el volumen de cada programa desplegado.
+    fn open_quick(&mut self, hwnd: HWND, from: u32, tab: Tab, mixer: bool) -> Result<()> {
+        self.quick_from = from;
         self.quick.open(CONTROLLER.get(), WM_QUICK, tab);
         self.quick.mixer = mixer;
         self.quick.light_theme = ThemeMode::Auto.is_light();
@@ -3126,7 +3287,7 @@ impl State {
         let bar = self.card.bar;
         self.close_card();
         match system {
-            tray::System::Sound if self.config.quick => return self.open_quick(bar, Tab::Settings, true),
+            tray::System::Sound if self.config.quick => return self.open_quick(bar, QUICK, Tab::Settings, true),
             tray::System::Sound => shell_open(&"ms-settings:apps-volume".into()),
             tray::System::Microphone => shell_open(&quick::MICROPHONE.into()),
             tray::System::Security => shell_open(&tray::SECURITY.into()),
@@ -3307,7 +3468,7 @@ impl State {
         match zone {
             calendar::BELL => {
                 if self.config.quick {
-                    return self.open_quick(self.card.bar, Tab::Notices, false);
+                    return self.open_quick(self.card.bar, QUICK, Tab::Notices, false);
                 }
                 self.close_card();
                 self.give_focus_back();
@@ -3786,7 +3947,7 @@ impl State {
                     bar.hover = bar.hit(at);
                     bar.pressed = bar.hover.map(|id| (id, button));
                     bar.set_flags();
-                    let app = bar.hover.filter(|id| button == Button::Left && *id >= FIRST_APP);
+                    let app = bar.hover.filter(|id| button == Button::Left && (*id >= FIRST_APP || *id == SOUND));
                     if let Some((id, x)) = bar.items.iter().find(|i| Some(i.id) == app).map(|i| (i.id, i.x)) {
                         let at = bar.local(at);
                         self.hold(h, id, at, (x, 0.0));
@@ -3821,10 +3982,12 @@ impl State {
                         (TRAY, Button::Left) if open != Some(Kind::Tray) => self.open_focused(h, Kind::Tray)?,
                         (CLOCK, Button::Left) if open != Some(Kind::Calendar) => self.open_focused(h, Kind::Calendar)?,
                         (POWER, Button::Left) if open != Some(Kind::Power) => self.open_focused(h, Kind::Power)?,
-                        (QUICK, Button::Left) if self.config.quick && open != Some(Kind::Quick) => {
-                            self.open_quick(h, Tab::Settings, false)?
+                        (QUICK | SOUND, Button::Left)
+                            if self.config.quick && (open != Some(Kind::Quick) || self.quick_from != id) =>
+                        {
+                            self.open_quick(h, id, Tab::Settings, id == SOUND)?
                         }
-                        (QUICK, Button::Left) if self.config.quick => self.give_focus_back(),
+                        (QUICK | SOUND, Button::Left) if self.config.quick => self.give_focus_back(),
                         (TRAY | CLOCK | POWER, Button::Left) => self.give_focus_back(),
                         (START, Button::Left) if self.config.start => return self.toggle_start(Some(h)),
                         _ => {}
@@ -3874,7 +4037,7 @@ impl State {
             Ev::Wheel(h, delta) => {
                 let on_card = h == self.card.hwnd && self.card.shows(Kind::Media);
                 match self.bar(h).and_then(|b| b.hover) {
-                    Some(QUICK) => tap(&[if delta > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]),
+                    Some(QUICK | SOUND) => tap(&[if delta > 0 { VK_VOLUME_UP } else { VK_VOLUME_DOWN }]),
                     Some(MEDIA) => self.turn_volume(delta),
                     _ if on_card && self.card.hover == Some(card::SEEK) => {
                         if let Some(now) = self.player.as_ref().map(|p| p.song.position()) {
@@ -3940,6 +4103,12 @@ impl State {
             Ev::Quick => self.quick_news()?,
             Ev::AskNotices => self.ask_notices(),
             Ev::Notices(count) => self.set_notices(count),
+            Ev::Sound(other) => {
+                if let Some(ear) = self.ear.as_mut().filter(|_| other) {
+                    ear.follow();
+                }
+                self.hear();
+            }
             Ev::Quit => {
                 front::finish();
                 self.quit = true;
@@ -4080,6 +4249,7 @@ impl State {
                 n => format!("Ajustes rápidos · {n} notificaciones (rueda: volumen)"),
             },
             Some(QUICK) => "Configuración rápida (rueda: volumen)".into(),
+            Some(SOUND) => "Volumen de cada programa (rueda: volumen general)".into(),
             Some(CLOCK) => "Calendario".into(),
             Some(POWER) => "Encendido".into(),
             Some(TRAY) => "Aplicaciones en segundo plano".into(),
@@ -4139,8 +4309,9 @@ impl State {
         match (id, button) {
             (START, Button::Left) => tap(&[VK_LWIN]),
             (QUICK, Button::Left) if !self.config.quick => tap(&[VK_LWIN, VK_A]),
+            (SOUND, Button::Left) if !self.config.quick => shell_open(&"ms-settings:apps-volume".into()),
             (NET, Button::Left) => shell_open(&HSTRING::from("ms-settings:network-status")),
-            (START | QUICK | CLOCK | PERF | TRAY | NET | MEDIA | POWER, _) => {}
+            (START | QUICK | CLOCK | PERF | TRAY | NET | MEDIA | POWER | SOUND, _) => {}
             (_, Button::Middle) => self.launch(id),
             _ => {
                 self.model.rescan();
@@ -4260,8 +4431,9 @@ impl State {
         let new = &self.config;
         let services = (old.tray, old.network, old.speed, old.player) != (new.tray, new.network, new.speed, new.player);
         let power = old.power != new.power;
+        let sound = old.sound != new.sound;
         let rebuild = (&old.screen, old.floating, old.islands, old.small) != (&new.screen, new.floating, new.islands, new.small);
-        let sync = services || power || old.monitor != new.monitor || old.docked != new.docked;
+        let sync = services || power || sound || old.monitor != new.monitor || old.docked != new.docked;
         let hide = old.autohide != new.autohide;
         let area = hide || old.docked != new.docked;
         let start = old.start != new.start;
@@ -4279,11 +4451,18 @@ impl State {
         if services {
             self.apply_services();
         }
+        if sound {
+            self.sound = self.config.sound;
+            self.hear();
+        }
         if rebuild {
             self.rebuild()?;
         } else if sync {
             self.sync();
             self.bars.iter_mut().for_each(Bar::mark_all);
+        }
+        if sound && self.card.shows(Kind::Tray) {
+            self.open_card(self.card.bar, Kind::Tray)?;
         }
         if hide {
             self.watch_front();
@@ -4494,6 +4673,12 @@ fn click_through(hwnd: HWND, on: bool) {
         let bit = WS_EX_TRANSPARENT.0 as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { style | bit } else { style & !bit });
     }
+}
+
+/// Si el punto está en la zona o a menos de `margin` píxeles.
+fn near(r: &RECT, at: POINT, margin: f32) -> bool {
+    let m = margin as i32;
+    at.x >= r.left - m && at.x < r.right + m && at.y >= r.top - m && at.y < r.bottom + m
 }
 
 fn mouse() -> POINT {

@@ -24,7 +24,8 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     /// Se elige en un menú.
     Screen,
-    Power,
+    /// En qué isla va un botón, o fuera de ellas.
+    Place,
     /// Iniciar con Windows: no está en el .ini, sino en Windows.
     Startup,
 }
@@ -67,7 +68,8 @@ pub const SECTIONS: [Section; 4] = [
             row("bandeja", "Aplicaciones en segundo plano", "Los iconos junto al reloj", Switch, None),
             row("red", "Red", "", Switch, None),
             row("velocidad", "Velocidad de la red", "Bajada y subida", Switch, Some("red")),
-            row("encendido", "Botón de encendido", "", Power, None),
+            row("encendido", "Botón de encendido", "", Place, None),
+            row("sonido", "Icono de sonido", "También se puede arrastrar", Place, None),
         ],
     },
     Section {
@@ -94,22 +96,23 @@ impl Row {
     }
 }
 
-/// Dónde puede ir el botón de encendido: sin islas solo hay un sitio fuera del menú de inicio.
-pub fn power_places(config: &Config) -> Vec<(String, String)> {
+/// Dónde puede ir el botón de encendido o el de sonido: sin islas solo hay un sitio en la barra.
+pub fn places(key: &str, config: &Config) -> Vec<(String, String)> {
+    let home = if key == "sonido" { ("desplegable", "Desplegable") } else { ("inicio", "Menú de inicio") };
     let split = config.floating && config.islands;
     let all: &[(&str, &str)] = if split {
         &[
-            ("inicio", "Menú de inicio"), ("izquierda", "Isla del reproductor y el monitor"),
+            home, ("izquierda", "Isla del reproductor y el monitor"),
             ("centro", "Isla de las aplicaciones"), ("derecha", "Isla del reloj"),
         ]
     } else {
-        &[("inicio", "Menú de inicio"), ("derecha", "Barra")]
+        &[home, ("derecha", "Barra")]
     };
     all.iter().map(|(v, t)| (v.to_string(), t.to_string())).collect()
 }
 
-/// El puesto de `value` entre los sitios de `power_places`.
-pub fn power_at(places: &[(String, String)], value: &str) -> usize {
+/// El puesto de `value` entre los sitios de `places`.
+pub fn place_at(places: &[(String, String)], value: &str) -> usize {
     // Sin islas, cualquiera de ellas es la barra
     places.iter().position(|p| p.0 == value).unwrap_or(places.len() - 1)
 }
@@ -130,7 +133,7 @@ mod tests {
                 Switch => ["si", "no"].map(String::from).into(),
                 Choice(list) => list.iter().map(|v| v.0.to_string()).collect(),
                 Screen => ["todas", r"\\?\DISPLAY#A=1"].map(String::from).into(),
-                Power => power_places(&Config::default()).into_iter().map(|p| p.0).collect(),
+                Place => places(r.key, &Config::default()).into_iter().map(|p| p.0).collect(),
                 Startup => unreachable!(),
             };
             for v in values {
@@ -154,12 +157,14 @@ mod tests {
     }
 
     #[test]
-    fn without_islands_the_power_button_has_two_places() {
+    fn without_islands_a_button_has_two_places() {
         let mut c = Config::default();
         c.read("encendido=centro");
-        assert_eq!(power_at(&power_places(&c), &c.value("encendido")), 2);
+        assert_eq!(place_at(&places("encendido", &c), &c.value("encendido")), 2);
         c.read("islas=no");
-        let places = power_places(&c);
-        assert_eq!((places.len(), power_at(&places, "centro"), power_at(&places, "inicio")), (2, 1, 0));
+        for (key, home) in [("encendido", "inicio"), ("sonido", "desplegable")] {
+            let places = places(key, &c);
+            assert_eq!((places.len(), place_at(&places, "centro"), place_at(&places, home)), (2, 1, 0));
+        }
     }
 }

@@ -12,6 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use crate::barra::anim::{approach, Tween};
 use crate::paneles::control::{Audio, Cmd, Control, Light, News};
 use crate::barra::gfx::{Fonts, Gfx};
+use crate::barra::sound;
 use crate::paneles::notices::{self, Notice};
 use crate::comun::paint::{Bitmap, Brush, Color, Rect};
 use crate::comun::settings::Palette;
@@ -1021,15 +1022,7 @@ impl Quick {
             }
             Id::Mute => {
                 button(7.0);
-                let (v, muted) = self.audio.volume.unwrap_or_default();
-                let glyph = match v {
-                    _ if muted => "\u{E74F}",
-                    v if v < 0.01 => "\u{E992}",
-                    v if v < 0.34 => "\u{E993}",
-                    v if v < 0.67 => "\u{E994}",
-                    _ => "\u{E995}",
-                };
-                pen.text(glyph, &f.glyph, a, p.text);
+                pen.text(sound::glyph(self.audio.volume.unwrap_or_default()), &f.glyph, a, p.text);
             }
             Id::Volume | Id::App(_) | Id::Light(_) => {
                 let (v, muted) = self.value(id).unwrap_or_default();

@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
 use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO, DrawIconEx, UpdateLayeredWindowIndirect, DI_NORMAL, HICON, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,};
 
-use crate::barra::anim::{Item, CLOCK, MEDIA, NET, PERF, POWER, QUICK, START, TRAY};
+use crate::barra::anim::{Item, CLOCK, MEDIA, NET, PERF, POWER, QUICK, SOUND, START, TRAY};
 use crate::paneles::calendar::Calendar;
 use crate::paneles::card::{self, Card, Kind, HEADER, PAD, TITLE, TRAY_ICON};
 use crate::barra::media::{clock, Song};
@@ -171,6 +171,8 @@ pub struct Scene<'a> {
     pub battery: &'a HSTRING,
     /// Notificaciones sin cerrar.
     pub notices: usize,
+    /// Dibujo del icono de sonido, según el volumen.
+    pub speaker: &'static str,
     /// Nada mientras la medición está en pausa.
     pub perf: Option<[u8; 3]>,
     pub player: Option<&'a Player>,
@@ -425,6 +427,11 @@ impl Gfx {
                     brush.set(fade(p.text, item.vis));
                     let area = rect(item.x, top, item.x + item.w, bottom);
                     self.text(&Power::Off.glyph().into(), &scene.fonts.glyph, &area, &brush);
+                }
+                SOUND => {
+                    brush.set(fade(p.text, item.vis));
+                    let area = rect(item.x, top, item.x + item.w, bottom);
+                    self.text(&scene.speaker.into(), &scene.fonts.glyph, &area, &brush);
                 }
                 CLOCK => {
                     let right = item.x + item.w - 10.0 * s;
@@ -684,11 +691,11 @@ impl Gfx {
                                 brush.set(p.hover);
                                 self.pill(x, y, x + w, y + h - 2.0 * s, 6.0 * s, &brush);
                             }
-                            let base = y + h - TITLE * s;
+                            let base = y + 3.0 * s + TITLE * s;
                             if cell.blank {
                                 if let Some(icon) = &card.icon {
                                     let r = (icon.big.size().0 / 2.0).min(20.0 * s);
-                                    let (cx, cy) = (x + w / 2.0, (y + base) / 2.0);
+                                    let (cx, cy) = (x + w / 2.0, (base + y + h) / 2.0);
                                     self.icon(&icon.big, rect(cx - r, cy - r, cx + r, cy + r), 1.0);
                                 }
                             }
@@ -696,7 +703,7 @@ impl Gfx {
                             let close = card.close_area(i).filter(|_| card.hover == Some(i));
                             let end = close.map_or(x + w - 6.0 * s, |c| c[0] - 2.0 * s);
                             brush.set(if cell.minimized { p.muted } else { p.text });
-                            let line = rect(x + 6.0 * s, base - 3.0 * s, end, y + h - 4.0 * s);
+                            let line = rect(x + 6.0 * s, y + 3.0 * s, end, base);
                             self.text(&cell.title, &fonts.title, &line, &brush);
                             if let Some([cx, cy, cw, ch]) = close {
                                 if card.over_close {

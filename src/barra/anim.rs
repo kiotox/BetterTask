@@ -10,6 +10,7 @@ pub const TRAY: u32 = 4;
 pub const NET: u32 = 5;
 pub const MEDIA: u32 = 6;
 pub const POWER: u32 = 7;
+pub const SOUND: u32 = 8;
 pub const FIRST_APP: u32 = 10;
 
 /// Acerca `v` a `target` con suavizado exponencial, independiente de los FPS.
@@ -192,7 +193,7 @@ pub struct Content {
     pub player: (f32, f32),
     /// Lo mismo del monitor de rendimiento.
     pub perf: (f32, f32),
-    /// Lo que va siempre en la isla de la izquierda: el botón de encendido.
+    /// Lo que va siempre en la isla de la izquierda: los botones de encendido y de sonido.
     pub fixed: f32,
     pub right: f32,
     pub count: usize,

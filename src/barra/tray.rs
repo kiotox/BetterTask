@@ -184,6 +184,11 @@ pub fn system(id: u32) -> Option<System> {
     ENTRIES.with_borrow(|l| l.iter().find(|e| e.id == id).and_then(|e| system_of(&e.key, &e.name)))
 }
 
+/// El número de uno de los de Windows, si lo ha mandado y se ve.
+pub fn find(wanted: System) -> Option<u32> {
+    ENTRIES.with_borrow(|l| l.iter().find(|e| !e.hidden && system_of(&e.key, &e.name) == Some(wanted)).map(|e| e.id))
+}
+
 /// Icono listo para enseñar.
 pub struct Shown {
     pub id: u32,

@@ -31,7 +31,7 @@ pub const CLOSE_SIDE: f32 = 20.0;
 pub const PERF_SIZE: (f32, f32) = (300.0, 256.0);
 
 /// Cuadrícula de iconos en segundo plano.
-const TRAY_CELL: f32 = 36.0;
+pub const TRAY_CELL: f32 = 36.0;
 const TRAY_COLUMNS: usize = 6;
 /// El tamaño al que las aplicaciones entregan sus iconos: así no se amplían.
 pub const TRAY_ICON: f32 = 16.0;
@@ -266,7 +266,7 @@ impl Card {
         for ((hwnd, thumb, (w, h)), area) in found.into_iter().zip(areas) {
             if let Some(thumb) = &thumb {
                 let left = (area[0] + (area[2] - w) / 2.0).round();
-                let top = (area[1] + CELL_PAD * s + (THUMB.1 * s - h) / 2.0).round();
+                let top = (area[1] + (TITLE + CELL_PAD) * s + (THUMB.1 * s - h) / 2.0).round();
                 thumb.show(RECT {
                     left: left as i32,
                     top: top as i32,
@@ -539,12 +539,13 @@ impl Card {
     }
 
 
-    /// Botón de cerrar de una miniatura: al final de la línea del título.
+    /// Botón de cerrar de una miniatura: arriba, al final de la línea del título. Encima de la
+    /// miniatura no se vería, porque Windows la compone sobre la tarjeta.
     pub fn close_area(&self, i: usize) -> Option<[f32; 4]> {
         let cell = self.cells.get(i).filter(|_| matches!(self.kind, Some(Kind::Windows(_))))?;
-        let ([x, y, w, h], s) = (cell.area, self.scale);
+        let ([x, y, w, _], s) = (cell.area, self.scale);
         let side = CLOSE_SIDE * s;
-        let top = y + h - TITLE * s + (TITLE * s - side) / 2.0 - 3.0 * s;
+        let top = y + 3.0 * s + (TITLE * s - side) / 2.0;
         Some([(x + w - side - 4.0 * s).round(), top.round(), side, side])
     }
 

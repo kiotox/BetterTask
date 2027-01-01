@@ -355,7 +355,7 @@ impl App {
                 }
                 b.left
             }
-            Kind::Screen | Kind::Power => {
+            Kind::Screen | Kind::Place => {
                 let (list, at) = self.values(row);
                 let text = at.and_then(|at| list.get(at)).map_or("La elegida está desconectada", |v| &v.1);
                 let wide = self.painter.width(&HSTRING::from(text), &self.fonts.middle).ceil() + 44.0 * s;
@@ -395,9 +395,9 @@ impl App {
     /// Lo que se puede elegir en una fila con menú y cuál está elegido, si está.
     fn values(&self, row: &Row) -> (Vec<(String, String)>, Option<usize>) {
         let now = self.config.value(row.key);
-        if row.kind == Kind::Power {
-            let places = rows::power_places(&self.config);
-            let at = rows::power_at(&places, &now);
+        if row.kind == Kind::Place {
+            let places = rows::places(row.key, &self.config);
+            let at = rows::place_at(&places, &now);
             return (places, Some(at));
         }
         let every = screens::monitors();
@@ -526,7 +526,7 @@ impl App {
             Hit::Row(i) => match self.rows()[i].kind {
                 Kind::Switch | Kind::Startup => self.flip(&self.rows()[i]),
                 Kind::Choice(_) => self.turn(i, 1, true),
-                Kind::Screen | Kind::Power => return Some(i),
+                Kind::Screen | Kind::Place => return Some(i),
             },
             Hit::OpenBar => {
                 if let Ok(exe) = std::env::current_exe() {

@@ -10,5 +10,6 @@ pub mod perf;
 pub mod pins;
 pub mod places;
 pub mod screens;
+pub mod sound;
 pub mod tray;
 pub mod winlist;

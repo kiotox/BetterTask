@@ -47,6 +47,8 @@ pub struct Config {
     pub docked: bool,
     /// Isla con el botón de encendido; nada, en el menú de inicio.
     pub power: Option<Group>,
+    /// Isla con el icono de sonido; nada, en el desplegable de la bandeja.
+    pub sound: Option<Group>,
     /// Win+E abre nuestro explorador. Cambia una clave del registro mientras la barra está abierta.
     pub win_e: bool,
     /// La tecla Windows abre nuestro menú también con algo a pantalla completa.
@@ -79,6 +81,7 @@ impl Default for Config {
             sections: [true; 3],
             docked: false,
             power: None,
+            sound: None,
             win_e: true,
             games: true,
             quick: true,
@@ -134,6 +137,7 @@ impl Config {
                 "recientes" => c.sections[2] = on,
                 "posicion" => c.docked = value == "bordes",
                 "encendido" => c.power = places::named(value).filter(|g| *g != Group::Whole),
+                "sonido" => c.sound = places::named(value).filter(|g| *g != Group::Whole),
                 "win_e" => c.win_e = on,
                 "juegos" => c.games = on,
                 "rapida" => c.quick = on,
@@ -158,13 +162,14 @@ impl Config {
         };
         let b = |on: bool| if on { "si" } else { "no" };
         format!(
-            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nwin_e={}\njuegos={}\nrapida={}\nrapida_orden={}\n",
+            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nsonido={}\nwin_e={}\njuegos={}\nrapida={}\nrapida_orden={}\n",
             b(self.previews), b(self.autohide), b(self.floating), b(self.monitor),
             b(self.tray), b(self.network), b(self.speed), b(self.player), b(self.islands),
             if self.small { "pequeno" } else { "normal" }, b(self.locked), b(self.start), b(self.files),
             if self.screen.is_empty() { "todas" } else { &self.screen }, if self.month { "mes" } else { "semana" },
             b(self.sections[0]), b(self.sections[1]), b(self.sections[2]),
-            if self.docked { "bordes" } else { "libre" }, self.power.map_or("inicio", places::name), b(self.win_e), b(self.games),
+            if self.docked { "bordes" } else { "libre" }, self.power.map_or("inicio", places::name),
+            self.sound.map_or("desplegable", places::name), b(self.win_e), b(self.games),
             b(self.quick), self.tiles,
         )
     }
@@ -265,7 +270,7 @@ mod tests {
 
     #[test]
     fn config_survives_a_round_trip() {
-        let c = Config { theme: ThemeMode::Light, autohide: false, tray: false, speed: false, small: false, islands: false, locked: true, start: false, files: false, screen: r"\\?\DISPLAY#GSM5B08#5&2a=b&0&UID43#{e6f0}".into(), month: true, sections: [true, false, false], docked: true, power: Some(Group::Left), win_e: false, games: false, quick: false, tiles: "red,-tema".into(), ..Config::parse("") };
+        let c = Config { theme: ThemeMode::Light, autohide: false, tray: false, speed: false, small: false, islands: false, locked: true, start: false, files: false, screen: r"\\?\DISPLAY#GSM5B08#5&2a=b&0&UID43#{e6f0}".into(), month: true, sections: [true, false, false], docked: true, power: Some(Group::Left), sound: Some(Group::Apps), win_e: false, games: false, quick: false, tiles: "red,-tema".into(), ..Config::parse("") };
         assert_eq!(Config::parse(&c.text()), c);
         // Con los ajustes de la 0.10 todo sigue como estaba
         let old = Config::parse("tema=auto\ninicio=si\narchivos=si\n");
@@ -275,6 +280,8 @@ mod tests {
         assert_eq!((old.docked, old.power, old.win_e), (false, None, true));
         // Y con los de la 0.13: el panel propio, con todos sus botones
         assert_eq!((old.quick, old.tiles.as_str()), (true, ""));
+        // Y con los de la 0.17: el sonido, en el desplegable
+        assert_eq!((old.sound, old.value("sonido").as_str()), (None, "desplegable"));
         for group in [Group::Left, Group::Apps, Group::Status] {
             let c = Config { power: Some(group), ..Config::parse("") };
             assert_eq!(Config::parse(&c.text()).power, Some(group));
