@@ -168,6 +168,8 @@ const T_FRONT: usize = 19;
 const T_TIP: usize = 20;
 const T_NOTICES: usize = 21;
 const T_WIN_E: usize = 22;
+/// Cada cuánto se miran las teclas de Win+E, solo con la tecla Windows abajo.
+const WIN_E_MS: u32 = 30;
 /// Lo que tarda el texto de ayuda, y al pasar de un icono a otro.
 const TIP_MS: u32 = 450;
 const TIP_AGAIN_MS: u32 = 80;
@@ -188,6 +190,8 @@ const WM_FAKE_MOUSE: u32 = WM_APP + 9;
 const WM_SOUND: u32 = WM_APP + 10;
 /// Ya se sabe qué enseña una ventana del Explorador: está en `wine::news`.
 const WM_WIN_E: u32 = WM_APP + 11;
+/// Se ha cerrado la que abrió Windows con Win+E: toca abrir la nuestra.
+const WM_WIN_E_CLOSED: u32 = WM_APP + 12;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
@@ -287,8 +291,6 @@ thread_local! {
     static COVER_PENDING: Cell<bool> = const { Cell::new(false) };
     static RESTART_MSG: Cell<u32> = const { Cell::new(0) };
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// Ventanas de la última pulsación de Win+E de las que ya se sabe qué enseñan.
-    static WIN_E_SEEN: RefCell<Vec<wine::Seen>> = const { RefCell::new(Vec::new()) };
     static CHANGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Dónde está el ratón simulado, en la versión de prueba.
     static FAKE_MOUSE: Cell<POINT> = const { Cell::new(POINT { x: 0, y: 0 }) };
@@ -365,7 +367,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 T_WIN_E => {
                     if winkey::watch_win_e() {
-                        SetTimer(Some(hwnd), T_WIN_E, 50, None);
+                        SetTimer(Some(hwnd), T_WIN_E, WIN_E_MS, None);
                     }
                 }
                 T_KEY => {
@@ -409,22 +411,19 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_SOUND => push(Ev::Sound(wp.0 != 0)),
         WM_WIN_E => {
             for seen in wine::news() {
-                let (press, answer) = (seen.press, winkey::answer_win_e(seen.press, seen.window, seen.is_win_e()));
-                // La que toca puede ser otra de la misma pulsación, de la que se supo antes
-                let ready = WIN_E_SEEN.with_borrow_mut(|l| {
-                    l.retain(|s| s.press == press);
-                    l.push(seen);
-                    answer.filter(|w| l.iter().any(|s| s.window == *w && s.still_there()))
-                });
-                let Some(window) = ready.filter(|_| INSTEAD.get()) else { continue };
-                // Si no acepta cerrarse, se queda a la vista: nunca se esconde
-                if PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() {
-                    push(Ev::OpenFiles);
+                let window = winkey::answer_win_e(seen.press, seen.window, seen.is_win_e);
+                if let Some(window) = window.filter(|_| INSTEAD.get()) {
+                    wine::close(window, hwnd, WM_WIN_E_CLOSED);
                 }
             }
         }
+        WM_WIN_E_CLOSED => push(Ev::OpenFiles),
         WM_INPUT => {
-            if winkey::input(lp) {
+            let open = winkey::input(lp);
+            if INSTEAD.get() && winkey::watch_win_e() {
+                SetTimer(Some(hwnd), T_WIN_E, WIN_E_MS, None);
+            }
+            if open {
                 SetTimer(Some(hwnd), T_KEY, KEY_WAIT_MS, None);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -561,11 +560,10 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object:
 }
 
 /// El Explorador enseña una ventana: si es la de Win+E, en su lugar va la nuestra.
-unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, tick: u32) {
     if object == OBJID_WINDOW.0 && INSTEAD.get() && wine::is_windows_own(hwnd) {
-        if let Some(press) = winkey::win_e() {
+        if let Some(press) = winkey::win_e(tick) {
             wine::recognize(hwnd, press, CONTROLLER.get(), WM_WIN_E);
-            SetTimer(Some(CONTROLLER.get()), T_WIN_E, 50, None);
         }
     }
 }

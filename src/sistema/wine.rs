@@ -25,7 +25,6 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::barra::winlist::title;
 use crate::comun::util::{class_name, log, reg_dword, reg_string, take_pwstr, wide};
 
 const BASE: &str = r"Software\Classes";
@@ -43,6 +42,8 @@ pub fn is_windows_own(hwnd: HWND) -> bool {
 /// Lo que se espera a saber qué enseña una ventana.
 const LOOK: Duration = Duration::from_millis(700);
 
+/// Y a volver a mirarla antes de cerrarla.
+const AGAIN: Duration = Duration::from_millis(300);
 /// Preguntas sin contestar a la vez: con el Explorador colgado no se amontonan.
 const MOST: usize = 4;
 static ASKING: AtomicUsize = AtomicUsize::new(0);
@@ -51,20 +52,8 @@ static ASKING: AtomicUsize = AtomicUsize::new(0);
 pub struct Seen {
     pub press: usize,
     pub window: isize,
-    /// Su título, si enseña lo que abre Windows con Win+E.
-    title: Option<String>,
-}
-
-impl Seen {
-    pub fn is_win_e(&self) -> bool {
-        self.title.is_some()
-    }
-
-    /// Si sigue donde estaba: al ir a otra carpeta cambia de título.
-    pub fn still_there(&self) -> bool {
-        let hwnd = HWND(self.window as *mut _);
-        is_windows_own(hwnd) && self.title.as_ref().is_some_and(|t| *t == title(hwnd))
-    }
+    /// Si enseña lo que abre Windows con Win+E; nada si no se ha llegado a saber.
+    pub is_win_e: Option<bool>,
 }
 
 static NEWS: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
@@ -78,57 +67,80 @@ pub fn news() -> Vec<Seen> {
 /// con `message` a `to`. A la ventana no se le hace nada: si el Explorador no contesta, o la
 /// barra se cierra, sigue como estaba.
 pub fn recognize(hwnd: HWND, press: usize, to: HWND, message: u32) {
+    let window = hwnd.0 as isize;
+    ask(to, message, move |windows| {
+        let is_win_e = unsafe { wait_for_place(windows, HWND(window as *mut _)) };
+        if let Ok(mut news) = NEWS.lock() {
+            news.push(Seen { press, window, is_win_e });
+        }
+        true
+    });
+}
+
+/// Cierra la ventana, si al volver a mirarla sigue enseñando lo mismo, y avisa con `message` a
+/// `to` cuando se lo ha pedido. Si no acepta cerrarse se queda a la vista: nunca se esconde.
+pub fn close(window: isize, to: HWND, message: u32) {
+    let asked = Instant::now();
+    ask(to, message, move |windows| unsafe {
+        let hwnd = HWND(window as *mut _);
+        // Nada entre saberlo y pedirlo
+        is_windows_own(hwnd)
+            && places(windows, hwnd).is_ok_and(|p| all_win_e(&p))
+            && asked.elapsed() < AGAIN
+            && PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+    });
+}
+
+/// Hace `job` en otro hilo, porque el Explorador puede tardar en contestar, y avisa si da cierto.
+/// Con demasiadas sin contestar no se hace, y no se cierra nada.
+fn ask(to: HWND, message: u32, job: impl FnOnce(&IShellWindows) -> bool + Send + 'static) {
     if ASKING.fetch_add(1, Ordering::SeqCst) >= MOST {
-        // Sin respuesta no se cierra ninguna de esa pulsación
         ASKING.fetch_sub(1, Ordering::SeqCst);
         return;
     }
-    let (window, to) = (hwnd.0 as isize, to.0 as isize);
-    // El Explorador puede tardar en contestar: no en el hilo de la barra
+    let to = to.0 as isize;
     std::thread::spawn(move || unsafe {
-        let hwnd = HWND(window as *mut _);
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let place = wait_for_place(hwnd);
+        let done = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).is_ok_and(|windows| job(&windows));
         if com.is_ok() {
             CoUninitialize();
         }
         ASKING.fetch_sub(1, Ordering::SeqCst);
-        let title = place.filter(|p| is_win_e_place(&p.0)).map(|p| p.1);
-        if let Ok(mut news) = NEWS.lock() {
-            news.push(Seen { press, window, title });
+        if done {
+            let _ = PostMessageW(Some(HWND(to as *mut _)), message, WPARAM(0), LPARAM(0));
         }
-        let _ = PostMessageW(Some(HWND(to as *mut _)), message, WPARAM(0), LPARAM(0));
     });
 }
 
-/// Ruta de lo que enseña, o su `::{GUID}` si no está en el disco, y su título entonces; nada si
-/// no se llega a saber.
-unsafe fn wait_for_place(hwnd: HWND) -> Option<(String, String)> {
+/// Si enseña el sitio de Win+E; nada si no se llega a saber.
+unsafe fn wait_for_place(windows: &IShellWindows, hwnd: HWND) -> Option<bool> {
     let start = Instant::now();
-    let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
     while start.elapsed() < LOOK && IsWindow(Some(hwnd)).as_bool() {
-        // Mientras no ha llegado a ningún sitio, da error. El título es de ese sitio si no se
-        // ha movido mientras se leía
-        if let Some(at) = place(&windows, hwnd).ok().filter(|p| !p.is_empty()) {
-            let title = title(hwnd);
-            if !title.is_empty() && place(&windows, hwnd).is_ok_and(|p| p == at) {
-                return Some((at, title));
-            }
+        // Mientras no ha llegado a ningún sitio, da error
+        if let Some(places) = places(windows, hwnd).ok().filter(|p| !p.is_empty()) {
+            return Some(all_win_e(&places));
         }
         std::thread::sleep(Duration::from_millis(15));
     }
     None
 }
 
-unsafe fn place(windows: &IShellWindows, hwnd: HWND) -> Result<String> {
-    for i in (0..windows.Count()?).rev() {
+/// Ruta de lo que enseña cada pestaña, o su `::{GUID}` si no está en el disco. Error si de alguna
+/// no se sabe.
+unsafe fn places(windows: &IShellWindows, hwnd: HWND) -> Result<Vec<String>> {
+    let mut places = Vec::new();
+    for i in 0..windows.Count()? {
         let Ok(window) = windows.Item(&VARIANT::from(i)).and_then(|w| w.cast::<IWebBrowser2>()) else { continue };
         if window.HWND().is_ok_and(|h| h.0 == hwnd.0 as isize) {
             let folder = window.Document()?.cast::<IShellFolderViewDual>()?.Folder()?.cast::<Folder2>()?;
-            return Ok(folder.Self_()?.Path()?.to_string());
+            places.push(folder.Self_()?.Path()?.to_string());
         }
     }
-    Ok(String::new())
+    Ok(places)
+}
+
+fn all_win_e(places: &[String]) -> bool {
+    !places.is_empty() && places.iter().all(|p| is_win_e_place(p))
 }
 
 /// Este equipo.

@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
@@ -88,8 +89,6 @@ impl Tap {
 thread_local! {
     static TAP: RefCell<Tap> = const { RefCell::new(Tap::new()) };
     static LISTENING: Cell<bool> = const { Cell::new(false) };
-    /// Llegan de verdad los avisos: se ha pedido escuchar y Windows ha dejado.
-    static HEARD: Cell<bool> = const { Cell::new(false) };
     /// El próximo aviso del atajo es el de abrir, y no el de confundir a Windows.
     static OPENING: Cell<bool> = const { Cell::new(false) };
 }
@@ -100,7 +99,7 @@ pub fn listen(hwnd: HWND, hotkey: i32, on: bool) {
         return;
     }
     TAP.set(Tap::new());
-    HEARD.set(false);
+    WIN_E.with_borrow_mut(|w| (w.win, w.free, w.press) = (false, None, None));
     // Teclado: página 1, uso 6
     let device = RAWINPUTDEVICE {
         usUsagePage: 1,
@@ -117,7 +116,6 @@ pub fn listen(hwnd: HWND, hotkey: i32, on: bool) {
         // Sin el atajo no podríamos abrir el menú: mejor dejar el de Windows
         let ready = RegisterHotKey(Some(hwnd), hotkey, HOT_KEY_MODIFIERS(0), NOTHING as u32).is_ok()
             && RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32).is_ok();
-        HEARD.set(ready);
         if !ready {
             let _ = UnregisterHotKey(Some(hwnd), hotkey);
             crate::comun::util::log("no se puede escuchar la tecla Windows: abre su menú de siempre");
@@ -142,16 +140,12 @@ pub fn input(lp: LPARAM) -> bool {
     }
     let up = key.Flags & RI_KEY_BREAK != 0;
     if key.VKey == VK_E.0 {
-        let with_win = TAP.with_borrow(|t| t.down.is_some());
-        WIN_E.with_borrow_mut(|w| w.letter(up, with_win, OWN.get(), Instant::now()));
+        WIN_E.with_borrow_mut(|w| w.letter(up, own_windows(), Instant::now()));
+    } else if [VK_LWIN.0, VK_RWIN.0].contains(&key.VKey) {
+        WIN_E.with_borrow_mut(|w| w.windows(up, held(VK_E), own_windows(), Instant::now()));
     }
     // Las dos veces se pulsa lo mismo: la primera la confunde y la segunda es nuestro atajo
     let now = TAP.with_borrow_mut(|t| t.feed(key.VKey, up, Instant::now(), other_held));
-    if now == Do::Mask {
-        // Una pulsación nueva de la tecla Windows: la de antes terminó, aunque no se viera
-        WIN_E.with_borrow_mut(|w| w.open = false);
-        OWN.set(own_windows());
-    }
     if now != Do::Nothing {
         OPENING.set(now == Do::Open);
         press_nothing();
@@ -160,33 +154,34 @@ pub fn input(lp: LPARAM) -> bool {
 }
 
 thread_local! {
-    static WIN_E: RefCell<WinE> = const { RefCell::new(WinE { press: None, last: 0, answered: None, open: false }) };
-    /// Ventanas de nuestro explorador al bajar la tecla Windows.
-    static OWN: Cell<usize> = const { Cell::new(0) };
+    static WIN_E: RefCell<WinE> = const { RefCell::new(WinE { win: false, free: None, press: None, last: 0 }) };
 }
 /// Lo que puede tardar en salir la ventana que abre Windows con Win+E.
 const WIN_E_WAIT: Duration = Duration::from_millis(1_000);
 /// Y en saberse después qué enseña: pasado esto, la respuesta ya no vale.
 const WIN_E_LATE: Duration = Duration::from_millis(1_800);
-/// Dentro de este tiempo es la misma pulsación.
-const SAME_PRESS: Duration = Duration::from_millis(600);
 
 /// Cuenta las pulsaciones de Win+E, para contestar a cada una una sola vez. Cada una tiene su
 /// número: la respuesta sobre una ventana llega más tarde y solo vale para la suya.
+///
+/// De la E que baja con la tecla Windows, Raw Input no suele avisar: solo de la que sube. Por eso
+/// se mira cada poco mientras la tecla Windows está abajo, y una pulsación solo empieza si antes
+/// se ha visto la E suelta. Así se sabe cuándo fue, y mantenerla no empieza otra.
 struct WinE {
-    /// La que aún no se ha atendido.
+    /// La tecla Windows está abajo.
+    win: bool,
+    /// Última vez que se vio la E suelta con la tecla Windows abajo, y las ventanas de nuestro
+    /// explorador que había. Nada desde que baja hasta que Raw Input avisa de que sube.
+    free: Option<(Instant, usize)>,
+    /// La última, si aún no se ha atendido.
     press: Option<Press>,
     last: usize,
-    /// Cuándo se atendió la última.
-    answered: Option<Instant>,
-    /// Ya se cuenta con las teclas aún abajo: hasta que se suelten es la misma.
-    open: bool,
 }
 
 struct Press {
     id: usize,
+    /// Nunca después de la de verdad: la última vez que se vio la E suelta.
     at: Instant,
-    /// Ventanas de nuestro explorador que había.
     own: usize,
     /// Ventanas que han salido y aún no se sabe qué enseñan.
     unknown: usize,
@@ -195,39 +190,62 @@ struct Press {
 }
 
 impl WinE {
-    /// Raw Input avisa de la E. De la que baja con Win+E no suele avisar: solo de la que sube.
-    fn letter(&mut self, up: bool, with_win: bool, own: usize, now: Instant) {
-        if self.open {
-            self.open = !up;
-        } else if with_win {
-            self.begin(own, now);
+    /// Raw Input avisa de la tecla Windows. Al mantenerla, lo repite.
+    fn windows(&mut self, up: bool, e_held: bool, own: usize, now: Instant) {
+        if up || !self.win {
+            self.free = (!up && !e_held).then_some((now, own));
+        }
+        self.win = !up;
+    }
+
+    /// Raw Input avisa de la E.
+    fn letter(&mut self, up: bool, own: usize, now: Instant) {
+        self.begin();
+        if up && self.win {
+            self.free = Some((now, own));
         }
     }
 
-    fn begin(&mut self, own: usize, now: Instant) {
-        let same = self.answered.is_some_and(|t| now - t < SAME_PRESS);
-        if !same && !self.press.as_ref().is_some_and(|p| now - p.at < WIN_E_WAIT) {
+    /// Cómo están las teclas ahora. Devuelve si hay que seguir mirando.
+    fn look(&mut self, win_held: bool, e_held: bool, own: usize, now: Instant) -> bool {
+        if !win_held {
+            (self.win, self.free) = (false, None);
+        } else if e_held {
+            self.begin();
+        } else if self.free.is_some() {
+            self.free = Some((now, own));
+        }
+        self.win
+    }
+
+    /// La E ha bajado. Si no se la había visto suelta, es la misma pulsación de antes.
+    fn begin(&mut self) {
+        if let Some((at, own)) = self.free.take() {
             self.last += 1;
-            self.press = Some(Press { id: self.last, at: now, own, unknown: 0, found: Vec::new() });
+            self.press = Some(Press { id: self.last, at, own, unknown: 0, found: Vec::new() });
         }
     }
 
-    /// Sale una ventana: de qué pulsación puede ser. `held`: las dos teclas están abajo.
-    fn shown(&mut self, held: bool, own: usize, now: Instant) -> Option<usize> {
-        if held && !self.open {
-            self.begin(own, now);
-            self.open = true;
+    /// Ha salido una ventana en `when`: de qué pulsación puede ser. `held`: las dos teclas están
+    /// abajo.
+    fn shown(&mut self, held: bool, when: Instant) -> Option<usize> {
+        if held {
+            self.begin();
         }
-        let press = self.press.as_mut().filter(|p| now - p.at < WIN_E_WAIT)?;
+        let in_time = |p: &&mut Press| when.checked_duration_since(p.at).is_some_and(|d| d < WIN_E_WAIT);
+        let press = self.press.as_mut().filter(in_time)?;
         press.unknown += 1;
         Some(press.id)
     }
 
-    /// Ya se sabe si `window` enseña el sitio de Win+E. Devuelve la que hay que cambiar por la
-    /// nuestra, cuando se sabe de todas las que han salido y solo una puede ser. Con dos iguales
-    /// no hay forma de saber cuál es de la persona: se quedan las dos.
-    fn answer(&mut self, id: usize, window: isize, is_it: bool, own: usize, now: Instant) -> Option<isize> {
+    /// Lo que se ha sabido de `window`: si enseña el sitio de Win+E, o nada si no se ha podido
+    /// saber. Devuelve la que hay que cambiar por la nuestra, cuando se sabe de todas las que han
+    /// salido y solo una puede ser. Con dos iguales, o con una de la que no se sabe, no hay forma
+    /// de distinguir cuál es de la persona: se quedan todas.
+    fn answer(&mut self, id: usize, window: isize, is_it: Option<bool>, own: usize, now: Instant) -> Option<isize> {
         let press = self.press.as_mut().filter(|p| p.id == id && now - p.at < WIN_E_LATE)?;
+        // Sin saberlo sigue contando en `unknown`: esa pulsación ya no cierra nada
+        let is_it = is_it?;
         press.unknown = press.unknown.saturating_sub(1);
         if is_it && !press.found.contains(&window) {
             press.found.push(window);
@@ -238,41 +256,36 @@ impl WinE {
         // Si Windows ha hecho caso a la orden del registro, la nuestra ya ha salido
         let served = own > press.own;
         let found = std::mem::take(&mut press.found);
-        (self.press, self.answered) = (None, Some(now));
+        self.press = None;
         (found.len() == 1 && !served).then(|| found[0])
     }
 }
 
-fn win_e_held() -> bool {
-    let down = |k: u16| unsafe { GetAsyncKeyState(k as i32) } < 0;
-    down(VK_E.0) && (down(VK_LWIN.0) || down(VK_RWIN.0))
+fn held(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
-/// La pulsación de Win+E de la que puede ser una ventana que acaba de salir.
-pub fn win_e() -> Option<usize> {
-    let held = win_e_held();
-    // Lo que se contó al bajar la tecla Windows; sin avisos, lo que hay ahora
-    let own = if HEARD.get() { OWN.get() } else { own_windows() };
-    WIN_E.with_borrow_mut(|w| w.shown(held, own, Instant::now()))
+fn win_held() -> bool {
+    held(VK_LWIN) || held(VK_RWIN)
+}
+
+/// La pulsación de Win+E de la que puede ser una ventana que salió en `tick`, en la cuenta de
+/// Windows. Sin escuchar la tecla Windows no se sabe, y se queda la de Windows.
+pub fn win_e(tick: u32) -> Option<usize> {
+    let age = Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(tick) as u64);
+    let when = Instant::now().checked_sub(age)?;
+    WIN_E.with_borrow_mut(|w| w.shown(win_held() && held(VK_E), when))
 }
 
 /// Lo que se ha sabido de una ventana de esa pulsación. Devuelve la que hay que cambiar, si toca.
-pub fn answer_win_e(id: usize, window: isize, is_it: bool) -> Option<isize> {
-    let own = own_windows();
-    WIN_E.with_borrow_mut(|w| w.answer(id, window, is_it, own, Instant::now()))
+pub fn answer_win_e(id: usize, window: isize, is_it: Option<bool>) -> Option<isize> {
+    WIN_E.with_borrow_mut(|w| w.answer(id, window, is_it, own_windows(), Instant::now()))
 }
 
-/// Sin avisos de Raw Input no se sabe cuándo se sueltan las teclas: se mira cada poco. Devuelve
-/// si hay que seguir mirando.
+/// Mira cómo están las teclas de Win+E. Devuelve si hay que volver a mirar enseguida: solo
+/// mientras la tecla Windows está abajo.
 pub fn watch_win_e() -> bool {
-    if HEARD.get() {
-        return false;
-    }
-    let held = win_e_held();
-    WIN_E.with_borrow_mut(|w| {
-        w.open &= held;
-        w.open
-    })
+    WIN_E.with_borrow_mut(|w| w.win && w.look(win_held(), held(VK_E), own_windows(), Instant::now()))
 }
 
 fn own_windows() -> usize {
@@ -358,40 +371,85 @@ mod tests {
         assert_eq!(run(&[(WIN, false, 0), (WIN, false, 500), (WIN, false, 530), (WIN, true, 600)]), [Mask, Nothing, Nothing, Open]);
     }
 
+    /// Con la tecla Windows abajo desde el principio.
     fn presses() -> (WinE, impl Fn(u64) -> Instant) {
         let start = Instant::now();
-        (WinE { press: None, last: 0, answered: None, open: false }, move |ms| start + Duration::from_millis(ms))
+        let mut w = WinE { win: false, free: None, press: None, last: 0 };
+        w.windows(false, false, 0, start);
+        (w, move |ms| start + Duration::from_millis(ms))
     }
 
     #[test]
     fn each_win_e_is_answered_once() {
         // Un toque: la ventana sale con las teclas ya sueltas
         let (mut w, at) = presses();
-        w.letter(true, true, 0, at(40));
-        let id = w.shown(false, 0, at(70)).unwrap();
-        assert_eq!(w.answer(id, 7, true, 0, at(90)), Some(7));
-        assert_eq!(w.answer(id, 7, true, 0, at(95)), None);
-        assert_eq!(w.shown(false, 0, at(800)), None);
+        w.letter(true, 0, at(40));
+        w.windows(true, false, 0, at(45));
+        let id = w.shown(false, at(70)).unwrap();
+        assert_eq!(w.answer(id, 7, Some(true), 0, at(90)), Some(7));
+        assert_eq!(w.answer(id, 7, Some(true), 0, at(95)), None);
+        assert_eq!(w.shown(false, at(800)), None);
 
         // Sale con ellas abajo y se sueltan enseguida: otra carpeta a los 800 ms no es suya
         let (mut w, at) = presses();
-        let id = w.shown(true, 0, at(50)).unwrap();
-        assert_eq!(w.answer(id, 7, true, 0, at(70)), Some(7));
-        w.letter(true, true, 0, at(120));
-        assert_eq!(w.shown(false, 0, at(800)), None);
+        let id = w.shown(true, at(50)).unwrap();
+        assert_eq!(w.answer(id, 7, Some(true), 0, at(70)), Some(7));
+        w.letter(true, 0, at(120));
+        assert_eq!(w.shown(false, at(800)), None);
 
-        // Mantenidas mucho tiempo, contestada o no: no empieza otra
-        for answered in [true, false] {
-            let (mut w, at) = presses();
-            let id = w.shown(true, 0, at(50)).unwrap();
-            assert_eq!(w.answer(id, 7, answered, 0, at(70)), answered.then_some(7));
-            assert_eq!(w.shown(true, 0, at(1_500)), None);
-            w.letter(true, true, 0, at(1_600));
-            assert_eq!(w.shown(false, 0, at(1_700)), None);
-            // Y la siguiente sí cuenta
-            w.letter(true, true, 0, at(2_500));
-            assert!(w.shown(false, 0, at(2_550)).is_some());
+        // Dos seguidas sin soltar la tecla Windows: cada una la suya
+        let (mut w, at) = presses();
+        for (n, ms) in [(1, 100), (2, 400)] {
+            w.letter(true, n - 1, at(ms));
+            let id = w.shown(false, at(ms + 30)).unwrap();
+            assert_eq!(w.answer(id, n as isize, Some(true), n - 1, at(ms + 60)), Some(n as isize));
+            assert!(w.look(true, false, n, at(ms + 200)));
         }
+    }
+
+    #[test]
+    fn holding_the_keys_is_one_press() {
+        // La E se ve bajar por Raw Input, al mirar o al salir la ventana; contestada o no
+        for how in 0..3 {
+            for answered in [true, false] {
+                let (mut w, at) = presses();
+                match how {
+                    0 => w.letter(false, 0, at(30)),
+                    1 => assert!(w.look(true, true, 0, at(30))),
+                    _ => {}
+                }
+                let id = w.shown(true, at(50)).unwrap();
+                assert_eq!(w.answer(id, 7, Some(answered), 0, at(70)), answered.then_some(7));
+                for ms in [600, 1_200, 1_500] {
+                    w.letter(false, 0, at(ms));
+                    assert!(w.look(true, true, 0, at(ms)));
+                    w.windows(false, true, 0, at(ms));
+                }
+                assert_eq!(w.shown(true, at(1_510)), None);
+                w.letter(true, 0, at(1_600));
+                w.windows(true, false, 0, at(1_610));
+                assert_eq!(w.shown(false, at(1_700)), None);
+                // Y la siguiente sí cuenta
+                w.windows(false, false, 0, at(2_500));
+                w.letter(true, 0, at(2_540));
+                assert!(w.shown(false, at(2_550)).is_some());
+            }
+        }
+        // La primera ventana sale pasado el segundo, con las teclas aún abajo
+        let (mut w, at) = presses();
+        w.letter(false, 0, at(0));
+        assert_eq!(w.shown(true, at(1_500)), None);
+        let (mut w, at) = presses();
+        w.look(true, true, 0, at(30));
+        assert_eq!(w.shown(true, at(1_500)), None);
+        // La barra ha estado parada y no se sabe cuándo bajó la E
+        let (mut w, at) = presses();
+        assert_eq!(w.shown(true, at(1_500)), None);
+        // La E ya estaba abajo antes que la tecla Windows
+        let (mut w, at) = presses();
+        w.windows(true, false, 0, at(10));
+        w.windows(false, true, 0, at(20));
+        assert_eq!(w.shown(true, at(50)), None);
     }
 
     #[test]
@@ -399,52 +457,85 @@ mod tests {
         // Dos en el mismo sitio, contesten en el orden que contesten
         for order in [[1, 2], [2, 1]] {
             let (mut w, at) = presses();
-            w.letter(true, true, 0, at(0));
-            let id = w.shown(false, 0, at(30)).unwrap();
-            assert_eq!(w.shown(false, 0, at(80)), Some(id));
-            let done = [0, 1].map(|i| w.answer(id, order[i], true, 0, at(120 + i as u64 * 90)));
+            w.letter(true, 0, at(0));
+            let id = w.shown(false, at(30)).unwrap();
+            assert_eq!(w.shown(false, at(80)), Some(id));
+            let done = [0, 1].map(|i| w.answer(id, order[i], Some(true), 0, at(120 + i as u64 * 90)));
             assert_eq!(done, [None, None]);
         }
         // Una es otra carpeta: se cambia la que es, cuando se sabe de las dos
         let (mut w, at) = presses();
-        w.letter(true, true, 0, at(0));
-        let id = w.shown(false, 0, at(30)).unwrap();
-        w.shown(false, 0, at(35));
-        assert_eq!(w.answer(id, 2, true, 0, at(60)), None);
-        assert_eq!(w.answer(id, 1, false, 0, at(70)), Some(2));
+        w.letter(true, 0, at(0));
+        let id = w.shown(false, at(30)).unwrap();
+        w.shown(false, at(35));
+        assert_eq!(w.answer(id, 2, Some(true), 0, at(60)), None);
+        assert_eq!(w.answer(id, 1, Some(false), 0, at(70)), Some(2));
+    }
+
+    #[test]
+    fn a_window_that_cannot_be_read_keeps_them_all() {
+        for order in [[(1, None), (2, Some(true))], [(2, Some(true)), (1, None)]] {
+            let (mut w, at) = presses();
+            w.letter(true, 0, at(0));
+            let id = w.shown(false, at(30)).unwrap();
+            w.shown(false, at(80));
+            for (i, (window, is_it)) in order.into_iter().enumerate() {
+                assert_eq!(w.answer(id, window, is_it, 0, at(150 + i as u64 * 580)), None);
+            }
+            // Ni con otra que salga después de la misma pulsación
+            w.shown(false, at(900));
+            assert_eq!(w.answer(id, 3, Some(false), 0, at(950)), None);
+        }
     }
 
     #[test]
     fn an_answer_is_only_for_its_press() {
-        // Llega cuando ya hay otra pulsación
+        // Llega cuando ya hay otra pulsación, y no estorba a la nueva
         let (mut w, at) = presses();
-        w.letter(true, true, 0, at(0));
-        let old = w.shown(false, 0, at(900)).unwrap();
-        w.letter(true, true, 0, at(1_100));
-        let new = w.shown(false, 0, at(1_130)).unwrap();
-        assert_eq!(w.answer(old, 1, true, 0, at(1_140)), None);
-        assert_eq!(w.answer(new, 2, true, 0, at(1_150)), Some(2));
+        w.letter(true, 0, at(0));
+        let old = w.shown(false, at(900)).unwrap();
+        w.look(true, false, 0, at(1_090));
+        w.letter(true, 0, at(1_100));
+        let new = w.shown(false, at(1_130)).unwrap();
+        w.shown(false, at(1_135));
+        assert_eq!(w.answer(new, 2, Some(true), 0, at(1_138)), None);
+        assert_eq!(w.answer(old, 1, Some(true), 0, at(1_140)), None);
+        assert_eq!(w.answer(new, 3, Some(false), 0, at(1_150)), Some(2));
         // Tarda demasiado
         let (mut w, at) = presses();
-        w.letter(true, true, 0, at(0));
-        let id = w.shown(false, 0, at(50)).unwrap();
-        assert_eq!(w.answer(id, 1, true, 0, at(5_000)), None);
+        w.letter(true, 0, at(0));
+        let id = w.shown(false, at(50)).unwrap();
+        assert_eq!(w.answer(id, 1, Some(true), 0, at(5_000)), None);
         // La nuestra ya ha salido, aunque después se vuelva a pulsar la tecla Windows
         let (mut w, at) = presses();
-        w.letter(true, true, 3, at(0));
-        let id = w.shown(false, 4, at(50)).unwrap();
-        w.letter(true, true, 4, at(100));
-        assert_eq!(w.answer(id, 1, true, 4, at(150)), None);
+        w.letter(true, 0, at(20));
+        w.windows(true, false, 0, at(30));
+        let id = w.shown(false, at(50)).unwrap();
+        w.windows(false, false, 1, at(100));
+        assert_eq!(w.answer(id, 1, Some(true), 1, at(150)), None);
     }
 
     #[test]
     fn a_win_e_waits_only_for_its_time() {
         let (mut w, at) = presses();
-        w.letter(true, true, 0, at(0));
-        assert_eq!(w.shown(false, 0, at(1_100)), None);
+        w.letter(true, 0, at(0));
+        assert_eq!(w.shown(false, at(1_100)), None);
+        // Salió antes de la pulsación, aunque se sepa después
+        let (mut w, at) = presses();
+        w.look(true, false, 0, at(500));
+        w.letter(true, 0, at(520));
+        assert_eq!(w.shown(false, at(400)), None);
         // Escribir una E no es Win+E
-        w.letter(true, false, 0, at(2_000));
-        assert_eq!(w.shown(false, 0, at(2_010)), None);
+        let (mut w, at) = presses();
+        w.windows(true, false, 0, at(10));
+        w.letter(false, 0, at(2_000));
+        w.letter(true, 0, at(2_005));
+        assert_eq!(w.shown(false, at(2_010)), None);
+        // No se vio soltar la tecla Windows
+        let (mut w, at) = presses();
+        assert!(!w.look(false, false, 0, at(10)));
+        w.letter(true, 0, at(20));
+        assert_eq!(w.shown(false, at(30)), None);
     }
 
     #[test]
