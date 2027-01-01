@@ -83,8 +83,8 @@ pub enum News {
     Extras { projecting: bool, captions: bool, screens: u32 },
     Power(&'static str),
     Icons(Vec<(String, Option<icons::Image>)>),
-    /// Windows no ha hecho caso al cambiar de salida.
-    Refused,
+    /// Windows no ha hecho caso al cambiar de salida, o de micrófono.
+    Refused { mic: bool },
 }
 
 /// Lleva las novedades hasta la ventana, y deja de hacerlo al cerrarse el panel.
@@ -480,7 +480,7 @@ mod real {
                 }
             }
             if default(eConsole) != id {
-                (self.publish)(News::Refused);
+                (self.publish)(News::Refused { mic: flow == eCapture });
             }
             self.read();
         }
@@ -503,6 +503,9 @@ mod real {
                     if let Some(k) = &self.mic {
                         let _ = k.volume.SetMute(on, &OURS);
                     }
+                    // Lo último que llegue al panel es cómo ha quedado: puede haber una lectura
+                    // anterior en camino, y de este cambio Windows no vuelve a avisar
+                    self.read();
                 }
                 Cmd::App(key, v) => self.mixer.iter().for_each(|m| {
                     m.each(&key, |c| {
@@ -709,7 +712,7 @@ mod real {
                         note(&format!("salida {id}"));
                         // El monitor hace de salida que Windows no deja elegir
                         if id == "c" {
-                            publish(News::Refused);
+                            publish(News::Refused { mic: false });
                             continue;
                         }
                         now.outputs.iter_mut().for_each(|o| o.current = o.id == id);

@@ -187,7 +187,8 @@ pub struct Quick {
     at: Vec<(Tile, [f32; 2])>,
     pub hover: Option<Id>,
     drag: Option<Drag>,
-    refused: bool,
+    /// Página a la que ir porque Windows no ha dejado elegir aparato aquí.
+    refused: Option<&'static str>,
     scroll: f32,
     /// Alto máximo que deja la pantalla.
     limit: f32,
@@ -219,7 +220,7 @@ impl Quick {
             at: Vec::new(),
             hover: None,
             drag: None,
-            refused: false,
+            refused: None,
             scroll: 0.0,
             limit: 1_000.0,
         }
@@ -311,7 +312,7 @@ impl Quick {
                             .collect()
                     }));
                 }
-                News::Refused => self.refused = true,
+                News::Refused { mic } => self.refused = Some(if mic { MICROPHONE } else { "ms-settings:sound" }),
             }
             self.want_icons(s);
         }
@@ -325,8 +326,15 @@ impl Quick {
     }
 
     /// Si Windows no ha querido cambiar de salida, una sola vez.
-    pub fn take_refusal(&mut self) -> bool {
-        std::mem::take(&mut self.refused)
+    pub fn take_refusal(&mut self) -> Option<&'static str> {
+        self.refused.take()
+    }
+
+    /// Si pulsar el botón `id` es volver a pulsar el que abrió lo que se ve, desde `from`. Los
+    /// paneles de sonido y micrófono que salen de la flecha se anclan en el de ajustes rápidos,
+    /// pero no son los suyos: ese botón pasa a ellos.
+    pub fn opened_by(&self, from: u32, id: u32) -> bool {
+        from == id && (id == crate::barra::anim::SOUND || self.only == Only::All)
     }
 
     fn set_audio(&mut self, audio: Audio) {
@@ -1422,6 +1430,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_the_button_that_opened_the_panel_closes_it() {
+        use crate::barra::anim::{QUICK, SOUND};
+        let mut q = full();
+        q.reset(Tab::Settings, Only::All);
+        assert!(q.opened_by(QUICK, QUICK) && !q.opened_by(QUICK, SOUND));
+        // Desde la flecha se anclan en ajustes rápidos, que entonces cambia a lo suyo
+        for only in [Only::Sound, Only::Mic] {
+            q.reset(Tab::Settings, only);
+            assert!(!q.opened_by(QUICK, QUICK), "{only:?}");
+        }
+        // El de la isla sí abre y cierra el suyo
+        q.reset(Tab::Settings, Only::Sound);
+        assert!(q.opened_by(SOUND, SOUND) && !q.opened_by(SOUND, QUICK));
     }
 
     #[test]

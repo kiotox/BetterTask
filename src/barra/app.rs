@@ -3387,8 +3387,8 @@ impl State {
             self.quick_changed()?;
         }
         // Windows no ha dejado cambiar de salida: que se haga en su página
-        if self.quick.take_refusal() && self.card.shows(Kind::Quick) {
-            self.quick_act(Some(quick::Act::Page("ms-settings:sound")));
+        if let Some(page) = self.quick.take_refusal().filter(|_| self.card.shows(Kind::Quick)) {
+            self.quick_act(Some(quick::Act::Page(page)));
         }
         Ok(())
     }
@@ -3961,7 +3961,8 @@ impl State {
                         (CLOCK, Button::Left) if open != Some(Kind::Calendar) => self.open_focused(h, Kind::Calendar)?,
                         (POWER, Button::Left) if open != Some(Kind::Power) => self.open_focused(h, Kind::Power)?,
                         (QUICK | SOUND, Button::Left)
-                            if (self.config.quick || id == SOUND) && (open != Some(Kind::Quick) || self.quick_from != id) =>
+                            if (self.config.quick || id == SOUND)
+                                && (open != Some(Kind::Quick) || !self.quick.opened_by(self.quick_from, id)) =>
                         {
                             let only = if id == SOUND { Only::Sound } else { Only::All };
                             self.open_quick(h, id, Tab::Settings, only)?
