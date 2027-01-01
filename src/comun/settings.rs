@@ -174,10 +174,15 @@ impl Config {
         )
     }
 
-    pub fn save(&self) {
-        if let Some(path) = beside_exe(FILE) {
-            let _ = std::fs::write(path, self.text());
-        }
+    /// Devuelve si se ha podido.
+    pub fn save(&self) -> bool {
+        beside_exe(FILE).is_some_and(|path| std::fs::write(path, self.text()).is_ok())
+    }
+
+    /// Hace un cambio, escrito como en el .ini, y lo guarda. Devuelve si se ha podido.
+    pub fn put(&mut self, line: &str) -> bool {
+        self.read(line);
+        self.save()
     }
 }
 

@@ -5,18 +5,26 @@
 //! clase; una igual en la rama del usuario va por delante de la de Windows, que no se toca.
 //!
 //! Windows 11 26H2 ya no mira esa orden: enseña una ventana que tiene preparada. Para eso la
-//! barra vigila las ventanas del Explorador que salen justo al pulsar Win+E, las cierra y abre
-//! la nuestra (`is_windows_own`).
+//! barra vigila las ventanas del Explorador que salen justo al pulsar Win+E y abre la nuestra en
+//! su lugar. Antes de cerrar una se mira qué enseña: si es una carpeta que ha abierto otro
+//! programa en ese momento, o no se llega a saber, se deja como estaba (`replace`).
 //!
 //! Solo existe mientras la barra está abierta: lo quitan ella, al salir o al fallar, y el
 //! vigilante. Las claves son volátiles: si se va la luz, Windows no las conserva. Se apunta
 //! cuáles se han creado para borrar esas y ninguna más.
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Registry::*;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use crate::comun::util::{class_name, log, reg_dword, reg_string, wide};
+use windows::core::{Interface, Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::comun::util::{class_name, log, reg_dword, reg_string, take_pwstr, wide};
 
 const BASE: &str = r"Software\Classes";
 const STEPS: [&str; 5] = ["CLSID", "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "shell", "opennewwindow", "command"];
@@ -28,6 +36,87 @@ const MADE: &str = "BetterTask";
 /// Si es una ventana de carpetas del Explorador de Windows.
 pub fn is_windows_own(hwnd: HWND) -> bool {
     class_name(hwnd) == "CabinetWClass"
+}
+
+/// Lo que se espera a saber qué enseña una ventana antes de devolverla.
+const LOOK: Duration = Duration::from_millis(700);
+
+/// Esconde la ventana y, si es la que Windows abre con Win+E, la cierra; si no, la devuelve.
+/// Contesta con `message` a `to`: `WPARAM` vale 1 si hay que abrir la nuestra.
+pub fn replace(hwnd: HWND, to: HWND, message: u32) {
+    // Antes de que llegue a pintarse del todo
+    unsafe {
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
+    }
+    let (raw, to) = (hwnd.0 as isize, to.0 as isize);
+    // Se le pregunta al Explorador, que puede tardar: no en el hilo de la barra
+    std::thread::spawn(move || unsafe {
+        let hwnd = HWND(raw as *mut _);
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let ours = wait_for_place(hwnd).is_some_and(|url| is_win_e_place(&url));
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        let closed = ours && PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+        if !closed {
+            let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        let _ = PostMessageW(Some(HWND(to as *mut _)), message, WPARAM(closed as usize), LPARAM(0));
+    });
+}
+
+/// Dirección de lo que enseña, vacía si no es una carpeta del disco; nada si no se llega a saber.
+unsafe fn wait_for_place(hwnd: HWND) -> Option<String> {
+    let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+    let start = Instant::now();
+    loop {
+        if let Some(place) = place(&windows, hwnd).ok().flatten() {
+            return Some(place);
+        }
+        if start.elapsed() > LOOK || !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+unsafe fn place(windows: &IShellWindows, hwnd: HWND) -> Result<Option<String>> {
+    for i in (0..windows.Count()?).rev() {
+        let Ok(window) = windows.Item(&VARIANT::from(i)).and_then(|w| w.cast::<IWebBrowser2>()) else { continue };
+        if window.HWND().is_ok_and(|h| h.0 == hwnd.0 as isize) {
+            // Hasta que no está en algún sitio no tiene nombre, y la dirección vacía no dice nada
+            let name = window.LocationName()?;
+            return Ok(if name.is_empty() { None } else { Some(window.LocationURL()?.to_string()) });
+        }
+    }
+    Ok(None)
+}
+
+/// Si es donde abre Windows con Win+E: Inicio o Este equipo, que no están en el disco, o la
+/// carpeta elegida en las opciones del Explorador.
+fn is_win_e_place(url: &str) -> bool {
+    let chosen = match reg_dword(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "LaunchTo") {
+        Some(3) => unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok().map(|p| unsafe { take_pwstr(p) }),
+        Some(4) => std::env::var("OneDrive").ok(),
+        _ => None,
+    };
+    matches_place(url, chosen.as_deref())
+}
+
+fn matches_place(url: &str, chosen: Option<&str>) -> bool {
+    if url.is_empty() || url.starts_with("::") || url.starts_with("shell:") {
+        return true;
+    }
+    let (Some(path), Some(chosen)) = (path_of(url), chosen) else { return false };
+    PathBuf::from(path.to_lowercase()) == PathBuf::from(chosen.to_lowercase())
+}
+
+fn path_of(url: &str) -> Option<String> {
+    let mut path = [0u16; 2048];
+    let mut len = path.len() as u32;
+    unsafe { PathCreateFromUrlW(&HSTRING::from(url), PWSTR(path.as_mut_ptr()), &mut len, 0) }.ok()?;
+    Some(crate::comun::util::from_wide(&path))
 }
 
 /// Lo pone o lo quita. Llamarlo de más no cuesta nada.
@@ -174,6 +263,16 @@ mod tests {
         unsafe {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
         }
+    }
+
+    #[test]
+    fn only_the_win_e_window_is_replaced() {
+        assert!(matches_place("", None));
+        assert!(!matches_place("file:///C:/Windows", None));
+        assert!(!matches_place("file://servidor/fotos", None));
+        let downloads = Some(r"C:\Users\una persona\Downloads");
+        assert!(matches_place("file:///C:/Users/una%20persona/Downloads", downloads));
+        assert!(!matches_place("file:///C:/Users/una%20persona/Downloads/otra", downloads));
     }
 
     // En claves propias: las pruebas no tocan las de Windows

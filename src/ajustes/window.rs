@@ -508,6 +508,9 @@ impl App {
     fn go(&mut self, section: usize) {
         self.section = section;
         self.slides.clear();
+        // Las zonas son de las filas de antes: hasta que se pinte no hay nada que pulsar
+        self.hits.clear();
+        (self.hover, self.pressed) = (None, None);
         self.scroll_to(0.0);
     }
 
@@ -516,18 +519,21 @@ impl App {
         match hit {
             Hit::Section(i) => self.go(i),
             Hit::Value(i, n) => {
-                let row = &self.rows()[i];
+                let Some(row) = self.rows().get(i) else { return None };
                 if let Kind::Choice(list) = row.kind {
                     if list[n].0 != self.config.value(row.key) {
                         self.set(row.key, list[n].0);
                     }
                 }
             }
-            Hit::Row(i) => match self.rows()[i].kind {
-                Kind::Switch | Kind::Startup => self.flip(&self.rows()[i]),
-                Kind::Choice(_) => self.turn(i, 1, true),
-                Kind::Screen | Kind::Place => return Some(i),
-            },
+            Hit::Row(i) => {
+                let row = self.rows().get(i)?;
+                match row.kind {
+                    Kind::Switch | Kind::Startup => self.flip(row),
+                    Kind::Choice(_) => self.turn(i, 1, true),
+                    Kind::Screen | Kind::Place => return Some(i),
+                }
+            }
             Hit::OpenBar => {
                 if let Ok(exe) = std::env::current_exe() {
                     guard::detached(&exe, &[]);

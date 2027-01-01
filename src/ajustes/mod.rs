@@ -7,7 +7,7 @@
 mod rows;
 mod window;
 
-use windows::core::HSTRING;
+use windows::core::{Param, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -35,7 +35,7 @@ pub fn run() {
     unsafe {
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(ID));
         // Con una basta: si ya está abierta, se trae delante
-        if let Ok(open) = FindWindowW(&HSTRING::from(CLASS_NAME), None) {
+        if let Some(open) = ours(&HSTRING::from(CLASS_NAME)) {
             if IsIconic(open).as_bool() {
                 let _ = ShowWindow(open, SW_RESTORE);
             }
@@ -51,13 +51,24 @@ pub fn run() {
 
 /// La barra abierta, si es la de este mismo programa: otra copia tiene otros ajustes.
 fn bar() -> Option<HWND> {
+    ours(app::CONTROLLER_CLASS)
+}
+
+/// La ventana de esa clase que es de este mismo programa, no de otra copia.
+fn ours(class: impl Param<PCWSTR> + Copy) -> Option<HWND> {
+    let me = std::env::current_exe().ok()?;
+    let mut last = None;
     unsafe {
-        let hwnd = FindWindowW(app::CONTROLLER_CLASS, None).ok()?;
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let me = std::env::current_exe().ok()?;
-        winlist::exe_of(pid).eq_ignore_ascii_case(&me.to_string_lossy()).then_some(hwnd)
+        while let Ok(hwnd) = FindWindowExW(None, last, class, None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if winlist::exe_of(pid).eq_ignore_ascii_case(&me.to_string_lossy()) {
+                return Some(hwnd);
+            }
+            last = Some(hwnd);
+        }
     }
+    None
 }
 
 /// Guarda un cambio, escrito como en el .ini. Devuelve si se ha podido.
@@ -78,9 +89,7 @@ fn change(config: &mut Config, line: &str) -> bool {
     }
     // La última palabra la tiene el archivo: puede haber cambiado desde que se leyó
     *config = Config::load();
-    config.read(line);
-    config.save();
-    Config::load() == *config
+    config.put(line)
 }
 
 /// El cambio que trae un `WM_COPYDATA`, visto desde la barra.

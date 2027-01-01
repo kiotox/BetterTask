@@ -185,6 +185,8 @@ const WM_QUICK: u32 = WM_APP + 7;
 const WM_NOTICES: u32 = WM_APP + 8;
 const WM_FAKE_MOUSE: u32 = WM_APP + 9;
 const WM_SOUND: u32 = WM_APP + 10;
+/// Ya se sabe si una ventana del Explorador era la de Win+E.
+const WM_REPLACED: u32 = WM_APP + 11;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
@@ -397,6 +399,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_QUICK => push(Ev::Quick),
         WM_NOTICES => push(Ev::Notices(wp.0)),
         WM_SOUND => push(Ev::Sound(wp.0 != 0)),
+        WM_REPLACED if wp.0 != 0 => push(Ev::OpenFiles),
+        WM_REPLACED => winkey::give_back_win_e(),
         WM_INPUT => {
             if winkey::input(lp) {
                 SetTimer(Some(hwnd), T_KEY, KEY_WAIT_MS, None);
@@ -413,9 +417,13 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
         }
         WM_HOTKEY if wp.0 == ESCAPE_KEY as usize => push(Ev::Escape(HWND::default())),
-        // Contestar 1 es decir a la ventana de configuración que el cambio está cogido
+        // Contestar 1 es decir a la ventana de configuración que el cambio está guardado
         WM_COPYDATA => {
             let Some(line) = ajustes::received(lp) else { return LRESULT(0) };
+            // Se guarda antes de contestar: si no se puede, la ventana lo dice
+            if !Config::load().put(&line) {
+                return LRESULT(0);
+            }
             CHANGES.with_borrow_mut(|c| c.push(line));
             push(Ev::Changed);
             return LRESULT(1);
@@ -533,10 +541,7 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object:
 /// El Explorador enseña una ventana: si es la de Win+E, en su lugar va la nuestra.
 unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
     if object == OBJID_WINDOW.0 && wine::is_windows_own(hwnd) && INSTEAD.get() && winkey::take_win_e() {
-        // Antes de que llegue a pintarse del todo
-        let _ = ShowWindowAsync(hwnd, SW_HIDE);
-        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-        push(Ev::OpenFiles);
+        wine::replace(hwnd, CONTROLLER.get(), WM_REPLACED);
     }
 }
 
@@ -2135,7 +2140,8 @@ impl State {
             Act::Menu(what) => return self.start_menu(what),
             Act::Fold(open) => {
                 self.config.sections = open;
-                return self.config.save();
+                self.config.save();
+                return;
             }
             Act::Close => self.close_start(true),
         }
@@ -5053,8 +5059,12 @@ pub unsafe fn use_modern_controls() {
 /// Menús claros u oscuros. Windows no lo ofrece de forma pública: son las
 /// funciones 135 y 136 de uxtheme, y si faltan el menú sale claro sin más.
 pub fn style_menus(light: bool) {
+    thread_local! {
+        // Se carga una vez y se queda: esto se llama a menudo
+        static UXTHEME: Option<HMODULE> = unsafe { LoadLibraryW(w!("uxtheme.dll")) }.ok();
+    }
     unsafe {
-        let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        let Some(uxtheme) = UXTHEME.with(|m| *m) else { return };
         if let Some(set_mode) = GetProcAddress(uxtheme, PCSTR(135 as *const u8)) {
             let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
             set_mode(if light { 3 } else { 2 });
