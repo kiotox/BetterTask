@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
+use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
 /// Tecla sin asignar. También es el atajo con el que Windows nos deja pasar al frente.
 const NOTHING: u16 = 0xE8;
@@ -145,6 +146,7 @@ pub fn input(lp: LPARAM) -> bool {
     if now == Do::Mask {
         // Una pulsación nueva de la tecla Windows: la de antes terminó, aunque no se viera
         WIN_E.with_borrow_mut(|w| w.open = false);
+        OWN.set(Some(own_windows()));
     }
     if now != Do::Nothing {
         OPENING.set(now == Do::Open);
@@ -154,20 +156,26 @@ pub fn input(lp: LPARAM) -> bool {
 }
 
 thread_local! {
-    static WIN_E: RefCell<WinE> = const { RefCell::new(WinE { pressed: None, answered: None, open: false }) };
+    static WIN_E: RefCell<WinE> = const { RefCell::new(WinE { press: None, last: 0, answered: None, open: false }) };
+    /// Ventanas de nuestro explorador al bajar la tecla Windows.
+    static OWN: Cell<Option<usize>> = const { Cell::new(None) };
 }
 /// Lo que puede tardar en salir la ventana que abre Windows con Win+E.
-const WIN_E_WAIT: Duration = Duration::from_millis(1_500);
+const WIN_E_WAIT: Duration = Duration::from_millis(1_000);
+/// Y en saberse después qué enseña: pasado esto, la respuesta ya no vale.
+const WIN_E_LATE: Duration = Duration::from_millis(1_800);
 /// Dentro de este tiempo es la misma pulsación.
 const SAME_PRESS: Duration = Duration::from_millis(600);
 
-/// Cuenta las pulsaciones de Win+E, para contestar a cada una una sola vez.
+/// Cuenta las pulsaciones de Win+E, para contestar a cada una una sola vez. Cada una tiene su
+/// número: la respuesta sobre una ventana llega más tarde y solo vale para la suya.
 struct WinE {
-    /// Última vez que se pulsó, si aún no se ha atendido.
-    pressed: Option<Instant>,
-    /// Cuándo se pulsó la última atendida, y cuándo se atendió.
-    answered: Option<(Instant, Instant)>,
-    /// Se atendió con las teclas aún abajo: el aviso de que la letra sube es de esa misma.
+    /// La que aún no se ha atendido: su número y cuándo fue.
+    press: Option<(usize, Instant)>,
+    last: usize,
+    /// Cuándo se atendió la última.
+    answered: Option<Instant>,
+    /// Se atendió con las teclas aún abajo: hasta que se suelten es la misma.
     open: bool,
 }
 
@@ -176,45 +184,78 @@ impl WinE {
     fn letter(&mut self, up: bool, with_win: bool, now: Instant) {
         if self.open {
             self.open = !up;
-        } else if with_win && !self.just_answered(now) {
-            self.pressed = Some(now);
+        } else if with_win {
+            self.pending(true, now);
         }
     }
 
-    fn just_answered(&self, now: Instant) -> bool {
-        self.answered.is_some_and(|(_, t)| now - t < SAME_PRESS)
+    /// La pulsación sin atender, si la hay; con `begin`, empieza una si hace falta.
+    fn pending(&mut self, begin: bool, now: Instant) -> Option<usize> {
+        if self.answered.is_some_and(|t| now - t < SAME_PRESS) {
+            return None;
+        }
+        let fresh = self.press.filter(|(_, t)| now - *t < WIN_E_WAIT);
+        if fresh.is_none() && begin {
+            self.last += 1;
+            self.press = Some((self.last, now));
+            return Some(self.last);
+        }
+        fresh.map(|p| p.0)
     }
 
-    /// `held`: las dos teclas están abajo. `heard`: llegan avisos de Raw Input.
-    fn take(&mut self, held: bool, heard: bool, now: Instant) -> bool {
-        if self.just_answered(now) || held && self.open {
+    /// Sale una ventana: de qué pulsación puede ser. `held`: las dos teclas están abajo.
+    fn shown(&mut self, held: bool, now: Instant) -> Option<usize> {
+        self.pending(held && !self.open, now)
+    }
+
+    /// Una ventana de la pulsación `id` es la que abre Windows. Solo vale una vez.
+    fn answer(&mut self, id: usize, held: bool, now: Instant) -> bool {
+        if !self.press.is_some_and(|(n, t)| n == id && now - t < WIN_E_LATE) {
             return false;
         }
-        let pressed = self.pressed.take().filter(|t| now - *t < WIN_E_WAIT);
-        let Some(when) = pressed.or(held.then_some(now)) else { return false };
-        self.answered = Some((when, now));
-        self.open = held && heard;
+        (self.press, self.answered, self.open) = (None, Some(now), held);
         true
     }
-
-    /// La ventana no era la suya: sigue esperando, sin más plazo que el que tenía.
-    fn give_back(&mut self) {
-        if let Some((when, _)) = self.answered.take() {
-            self.pressed = Some(when);
-        }
-    }
 }
 
-/// Si se acaba de pulsar Win+E. Cada pulsación se contesta una sola vez.
-pub fn take_win_e() -> bool {
+fn win_e_held() -> bool {
     let down = |k: u16| unsafe { GetAsyncKeyState(k as i32) } < 0;
-    let held = down(VK_E.0) && (down(VK_LWIN.0) || down(VK_RWIN.0));
-    WIN_E.with_borrow_mut(|w| w.take(held, LISTENING.get(), Instant::now()))
+    down(VK_E.0) && (down(VK_LWIN.0) || down(VK_RWIN.0))
 }
 
-/// La ventana que salió no era la de Win+E: la siguiente todavía puede serlo.
-pub fn give_back_win_e() {
-    WIN_E.with_borrow_mut(WinE::give_back);
+/// La pulsación de Win+E de la que puede ser una ventana que acaba de salir.
+pub fn win_e() -> Option<usize> {
+    WIN_E.with_borrow_mut(|w| w.shown(win_e_held(), Instant::now()))
+}
+
+/// Atiende esa pulsación, una sola vez. Falso si ya no toca.
+pub fn answer_win_e(id: usize) -> bool {
+    // Si Windows sí ha hecho caso a la orden del registro, la nuestra ya ha salido
+    let served = OWN.get().is_some_and(|before| own_windows() > before);
+    WIN_E.with_borrow_mut(|w| w.answer(id, win_e_held(), Instant::now())) && !served
+}
+
+/// Sin avisos de Raw Input no se sabe cuándo se sueltan las teclas: se mira cada poco. Devuelve
+/// si hay que seguir mirando.
+pub fn watch_win_e() -> bool {
+    if LISTENING.get() {
+        return false;
+    }
+    let held = win_e_held();
+    WIN_E.with_borrow_mut(|w| {
+        w.open &= held;
+        w.open
+    })
+}
+
+fn own_windows() -> usize {
+    let class = windows::core::HSTRING::from(crate::archivos::CLASS_NAME);
+    let mut last = None;
+    std::iter::from_fn(|| {
+        last = unsafe { FindWindowExW(None, last, &class, None) }.ok();
+        last
+    })
+    .count()
 }
 
 /// Si hay alguna tecla abajo, aparte de la Windows. Los botones del ratón no cuentan.
@@ -290,52 +331,71 @@ mod tests {
         assert_eq!(run(&[(WIN, false, 0), (WIN, false, 500), (WIN, false, 530), (WIN, true, 600)]), [Mask, Nothing, Nothing, Open]);
     }
 
-    fn win_e() -> (WinE, impl Fn(u64) -> Instant) {
+    fn presses() -> (WinE, impl Fn(u64) -> Instant) {
         let start = Instant::now();
-        (WinE { pressed: None, answered: None, open: false }, move |ms| start + Duration::from_millis(ms))
+        (WinE { press: None, last: 0, answered: None, open: false }, move |ms| start + Duration::from_millis(ms))
     }
 
     #[test]
     fn each_win_e_is_answered_once() {
         // Un toque: la ventana sale con las teclas ya sueltas
-        let (mut w, at) = win_e();
+        let (mut w, at) = presses();
         w.letter(true, true, at(40));
-        assert!(w.take(false, true, at(70)));
-        assert!(!w.take(false, true, at(800)));
+        let id = w.shown(false, at(70)).unwrap();
+        assert!(w.answer(id, false, at(90)));
+        assert!(!w.answer(id, false, at(95)));
+        assert_eq!(w.shown(false, at(800)), None);
 
         // Sale con ellas abajo y se sueltan enseguida: otra carpeta a los 800 ms no es suya
-        let (mut w, at) = win_e();
-        w.letter(false, true, at(0));
-        assert!(w.take(true, true, at(50)));
+        let (mut w, at) = presses();
+        let id = w.shown(true, at(50)).unwrap();
+        assert!(w.answer(id, true, at(70)));
         w.letter(true, true, at(120));
-        assert!(!w.take(false, true, at(800)));
+        assert_eq!(w.shown(false, at(800)), None);
 
         // Mantenidas más de lo que dura una pulsación normal
-        let (mut w, at) = win_e();
-        assert!(w.take(true, true, at(50)));
-        assert!(!w.take(true, true, at(900)));
+        let (mut w, at) = presses();
+        let id = w.shown(true, at(50)).unwrap();
+        assert!(w.answer(id, true, at(70)));
+        assert_eq!(w.shown(true, at(900)), None);
         w.letter(true, true, at(1_000));
-        assert!(!w.take(false, true, at(1_100)));
+        assert_eq!(w.shown(false, at(1_100)), None);
         // Y la siguiente sí cuenta
         w.letter(true, true, at(2_000));
-        assert!(w.take(false, true, at(2_050)));
+        assert!(w.shown(false, at(2_050)).is_some());
+    }
+
+    #[test]
+    fn an_answer_is_only_for_its_press() {
+        let (mut w, at) = presses();
+        w.letter(true, true, at(0));
+        // Dos ventanas a la vez, una carpeta y la de Win+E: contesta la que es, sea cual sea
+        let (one, two) = (w.shown(false, at(30)).unwrap(), w.shown(false, at(35)).unwrap());
+        assert_eq!(one, two);
+        assert!(w.answer(two, false, at(60)));
+        assert!(!w.answer(one, false, at(70)));
+        // Una respuesta que llega cuando ya hay otra pulsación no la gasta
+        let (mut w, at) = presses();
+        w.letter(true, true, at(0));
+        let old = w.shown(false, at(900)).unwrap();
+        w.letter(true, true, at(1_100));
+        let new = w.shown(false, at(1_130)).unwrap();
+        assert!(!w.answer(old, false, at(1_140)) && w.answer(new, false, at(1_150)));
+        // Ni vale si ha tardado demasiado
+        let (mut w, at) = presses();
+        w.letter(true, true, at(0));
+        let id = w.shown(false, at(50)).unwrap();
+        assert!(!w.answer(id, false, at(5_000)));
     }
 
     #[test]
     fn a_win_e_waits_only_for_its_time() {
-        let (mut w, at) = win_e();
+        let (mut w, at) = presses();
         w.letter(true, true, at(0));
-        assert!(!w.take(false, true, at(1_600)));
+        assert_eq!(w.shown(false, at(1_100)), None);
         // Escribir una E no es Win+E
         w.letter(true, false, at(2_000));
-        assert!(!w.take(false, true, at(2_010)));
-        // La ventana no era la suya: la siguiente sí, pero no para siempre
-        w.letter(true, true, at(3_000));
-        assert!(w.take(false, true, at(3_100)));
-        w.give_back();
-        assert!(w.take(false, true, at(3_300)));
-        w.give_back();
-        assert!(!w.take(false, true, at(4_600)));
+        assert_eq!(w.shown(false, at(2_010)), None);
     }
 
     #[test]

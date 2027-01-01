@@ -167,6 +167,7 @@ const T_KEY: usize = 18;
 const T_FRONT: usize = 19;
 const T_TIP: usize = 20;
 const T_NOTICES: usize = 21;
+const T_WIN_E: usize = 22;
 /// Lo que tarda el texto de ayuda, y al pasar de un icono a otro.
 const TIP_MS: u32 = 450;
 const TIP_AGAIN_MS: u32 = 80;
@@ -185,8 +186,8 @@ const WM_QUICK: u32 = WM_APP + 7;
 const WM_NOTICES: u32 = WM_APP + 8;
 const WM_FAKE_MOUSE: u32 = WM_APP + 9;
 const WM_SOUND: u32 = WM_APP + 10;
-/// Ya se sabe si una ventana del Explorador era la de Win+E.
-const WM_REPLACED: u32 = WM_APP + 11;
+/// Una ventana del Explorador es la de Win+E.
+const WM_WIN_E: u32 = WM_APP + 11;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
@@ -360,6 +361,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         SetTimer(Some(hwnd), T_FRONT, front::WAIT_MS, None);
                     }
                 }
+                T_WIN_E => {
+                    if winkey::watch_win_e() {
+                        SetTimer(Some(hwnd), T_WIN_E, 50, None);
+                    }
+                }
                 T_KEY => {
                     if winkey::opening() {
                         tap(&[VK_LWIN]);
@@ -399,8 +405,15 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_QUICK => push(Ev::Quick),
         WM_NOTICES => push(Ev::Notices(wp.0)),
         WM_SOUND => push(Ev::Sound(wp.0 != 0)),
-        WM_REPLACED if wp.0 != 0 => push(Ev::OpenFiles),
-        WM_REPLACED => winkey::give_back_win_e(),
+        WM_WIN_E => {
+            let window = HWND(wp.0 as *mut _);
+            // Si no se puede cerrar, se queda a la vista: nunca se esconde
+            if INSTEAD.get() && wine::is_windows_own(window) && winkey::answer_win_e(lp.0 as usize) {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                push(Ev::OpenFiles);
+                SetTimer(Some(hwnd), T_WIN_E, 50, None);
+            }
+        }
         WM_INPUT => {
             if winkey::input(lp) {
                 SetTimer(Some(hwnd), T_KEY, KEY_WAIT_MS, None);
@@ -540,8 +553,10 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object:
 
 /// El Explorador enseña una ventana: si es la de Win+E, en su lugar va la nuestra.
 unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object == OBJID_WINDOW.0 && wine::is_windows_own(hwnd) && INSTEAD.get() && winkey::take_win_e() {
-        wine::replace(hwnd, CONTROLLER.get(), WM_REPLACED);
+    if object == OBJID_WINDOW.0 && INSTEAD.get() && wine::is_windows_own(hwnd) {
+        if let Some(press) = winkey::win_e() {
+            wine::recognize(hwnd, press, CONTROLLER.get(), WM_WIN_E);
+        }
     }
 }
 
