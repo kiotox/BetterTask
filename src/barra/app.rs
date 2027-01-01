@@ -167,9 +167,6 @@ const T_KEY: usize = 18;
 const T_FRONT: usize = 19;
 const T_TIP: usize = 20;
 const T_NOTICES: usize = 21;
-const T_WIN_E: usize = 22;
-/// Cada cuánto se miran las teclas de Win+E, solo con la tecla Windows abajo.
-const WIN_E_MS: u32 = 30;
 /// Lo que tarda el texto de ayuda, y al pasar de un icono a otro.
 const TIP_MS: u32 = 450;
 const TIP_AGAIN_MS: u32 = 80;
@@ -188,10 +185,6 @@ const WM_QUICK: u32 = WM_APP + 7;
 const WM_NOTICES: u32 = WM_APP + 8;
 const WM_FAKE_MOUSE: u32 = WM_APP + 9;
 const WM_SOUND: u32 = WM_APP + 10;
-/// Ya se sabe qué enseña una ventana del Explorador: está en `wine::news`.
-const WM_WIN_E: u32 = WM_APP + 11;
-/// Se ha cerrado la que abrió Windows con Win+E: toca abrir la nuestra.
-const WM_WIN_E_CLOSED: u32 = WM_APP + 12;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
@@ -243,8 +236,6 @@ enum Ev {
     Recall,
     /// La tecla Windows.
     StartKey,
-    /// Win+E, cuando Windows no hace caso de la orden del registro.
-    OpenFiles,
     Catalog,
     CatalogNews,
     /// Ha llegado lo que se le pidió al ayudante sobre accesos directos.
@@ -285,8 +276,6 @@ thread_local! {
     static QUEUE: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) };
     static CONTROLLER: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static SHELL_MSG: Cell<u32> = const { Cell::new(0) };
-    /// Win+E debe abrir nuestro explorador.
-    static INSTEAD: Cell<bool> = const { Cell::new(false) };
     static TRAY_OPEN: Cell<bool> = const { Cell::new(false) };
     static COVER_PENDING: Cell<bool> = const { Cell::new(false) };
     static RESTART_MSG: Cell<u32> = const { Cell::new(0) };
@@ -365,11 +354,6 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         SetTimer(Some(hwnd), T_FRONT, front::WAIT_MS, None);
                     }
                 }
-                T_WIN_E => {
-                    if winkey::watch_win_e() {
-                        SetTimer(Some(hwnd), T_WIN_E, WIN_E_MS, None);
-                    }
-                }
                 T_KEY => {
                     if winkey::opening() {
                         tap(&[VK_LWIN]);
@@ -409,21 +393,8 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_QUICK => push(Ev::Quick),
         WM_NOTICES => push(Ev::Notices(wp.0)),
         WM_SOUND => push(Ev::Sound(wp.0 != 0)),
-        WM_WIN_E => {
-            for seen in wine::news() {
-                let window = winkey::answer_win_e(seen.press, seen.window, seen.is_win_e);
-                if let Some(window) = window.filter(|_| INSTEAD.get()) {
-                    wine::close(window, hwnd, WM_WIN_E_CLOSED);
-                }
-            }
-        }
-        WM_WIN_E_CLOSED => push(Ev::OpenFiles),
         WM_INPUT => {
-            let open = winkey::input(lp);
-            if INSTEAD.get() && winkey::watch_win_e() {
-                SetTimer(Some(hwnd), T_WIN_E, WIN_E_MS, None);
-            }
-            if open {
+            if winkey::input(lp) {
                 SetTimer(Some(hwnd), T_KEY, KEY_WAIT_MS, None);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -555,15 +526,6 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object:
         push(Ev::RescanSoon);
         if shows_notices(hwnd) {
             SetTimer(Some(CONTROLLER.get()), T_NOTICES, 1_500, None);
-        }
-    }
-}
-
-/// El Explorador enseña una ventana: si es la de Win+E, en su lugar va la nuestra.
-unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, tick: u32) {
-    if object == OBJID_WINDOW.0 && INSTEAD.get() && wine::is_windows_own(hwnd) {
-        if let Some(press) = winkey::win_e(tick) {
-            wine::recognize(hwnd, press, CONTROLLER.get(), WM_WIN_E);
         }
     }
 }
@@ -1070,7 +1032,6 @@ struct State {
     battery: HSTRING,
     peeking: bool,
     tray_hook: HWINEVENTHOOK,
-    explorer_hook: HWINEVENTHOOK,
     /// Barra original, para reconocer cuándo el Explorador se ha reiniciado de verdad.
     original: Option<HWND>,
     quit: bool,
@@ -1227,7 +1188,6 @@ impl State {
             battery: battery_text(),
             peeking: false,
             tray_hook: HWINEVENTHOOK::default(),
-            explorer_hook: HWINEVENTHOOK::default(),
             original: None,
             quit: false,
         };
@@ -1863,10 +1823,6 @@ impl State {
                 let _ = UnhookWinEvent(self.tray_hook);
                 self.tray_hook = HWINEVENTHOOK::default();
             }
-            if !self.explorer_hook.is_invalid() {
-                let _ = UnhookWinEvent(self.explorer_hook);
-                self.explorer_hook = HWINEVENTHOOK::default();
-            }
             self.original = taskbar::primary();
             if let Some(tray) = self.original {
                 let mut pid = 0;
@@ -1874,10 +1830,6 @@ impl State {
                 self.tray_hook = SetWinEventHook(
                     EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_tray_shown),
                     pid, thread, WINEVENT_OUTOFCONTEXT,
-                );
-                self.explorer_hook = SetWinEventHook(
-                    EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_explorer_shown),
-                    pid, 0, WINEVENT_OUTOFCONTEXT,
                 );
             }
         }
@@ -3838,11 +3790,6 @@ impl State {
             }
             Ev::Adopt => tray::adopt(),
             Ev::StartKey => self.toggle_start(None)?,
-            Ev::OpenFiles => {
-                // La tecla no la hemos recibido nosotros: sin esto, la ventana saldría detrás
-                front::take(CONTROLLER.get());
-                open_files(&[], "explorer.exe".into());
-            }
             Ev::Catalog => {
                 let scale = self.bars.iter().map(|b| b.scale).fold(1.0, f32::max);
                 self.read_catalog(scale);
@@ -4390,9 +4337,7 @@ impl State {
     }
 
     fn apply_win_e(&self) {
-        let on = self.config.files && self.config.win_e;
-        INSTEAD.set(on);
-        wine::apply(on);
+        wine::apply(self.config.files && self.config.win_e);
     }
 
     fn mark_status(&mut self) {
