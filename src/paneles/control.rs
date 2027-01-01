@@ -75,6 +75,8 @@ pub struct Light {
 pub enum News {
     Audio(Audio),
     Level(Option<(f32, bool)>),
+    /// Solo si el micrófono está en silencio.
+    Mic(Option<bool>),
     Lights(Vec<Light>),
     /// `None` si Windows no deja leerlas.
     Notices(Option<Vec<Notice>>),
@@ -504,8 +506,9 @@ mod real {
                         let _ = k.volume.SetMute(on, &OURS);
                     }
                     // Lo último que llegue al panel es cómo ha quedado: puede haber una lectura
-                    // anterior en camino, y de este cambio Windows no vuelve a avisar
-                    self.read();
+                    // anterior en camino, y de este cambio Windows no vuelve a avisar. Solo el
+                    // micrófono: leerlo todo pisaría lo que se esté cambiando del sonido
+                    (self.publish)(News::Mic(self.mic.as_ref().and_then(Knob::level).map(|l| l.1)));
                 }
                 Cmd::App(key, v) => self.mixer.iter().for_each(|m| {
                     m.each(&key, |c| {
@@ -707,6 +710,7 @@ mod real {
                     Cmd::Mic(on) => {
                         note(&format!("micrófono en silencio {on}"));
                         now.mic = Some(on);
+                        publish(News::Mic(now.mic));
                     }
                     Cmd::Output(id) => {
                         note(&format!("salida {id}"));

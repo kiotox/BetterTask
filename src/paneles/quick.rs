@@ -312,6 +312,7 @@ impl Quick {
                             .collect()
                     }));
                 }
+                News::Mic(muted) => self.set_mic(muted),
                 News::Refused { mic } => self.refused = Some(if mic { MICROPHONE } else { "ms-settings:sound" }),
             }
             self.want_icons(s);
@@ -323,6 +324,11 @@ impl Quick {
         }
         self.keep_in_range();
         changed
+    }
+
+    /// Cómo ha quedado el micrófono, sin tocar nada del sonido.
+    fn set_mic(&mut self, muted: Option<bool>) {
+        self.audio.mic = muted;
     }
 
     /// Si Windows no ha querido cambiar de salida, una sola vez.
@@ -1430,6 +1436,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_microphone_answer_leaves_the_sound_alone() {
+        let mut q = full();
+        let before = q.audio.clone();
+        q.set_mic(Some(true));
+        assert_eq!(q.audio, Audio { mic: Some(true), ..before });
     }
 
     #[test]
