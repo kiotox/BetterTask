@@ -2681,7 +2681,7 @@ fn window_icon(icons: &Icons, side: i32) -> Option<HICON> {
 }
 
 /// Con `photo` no enseña la ventana: a los dos segundos guarda ahí su dibujo y termina.
-pub fn run(open: Option<PathBuf>, photo: Option<PathBuf>) -> Result<()> {
+pub fn run(open: Option<PathBuf>, photo: Option<PathBuf>, find: Option<String>) -> Result<()> {
     const CLASS: PCWSTR = w!("BetterTaskArchivos");
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -2736,6 +2736,13 @@ pub fn run(open: Option<PathBuf>, photo: Option<PathBuf>) -> Result<()> {
             }
         }
         app.arrive();
+        if let Some(text) = find {
+            app.find = Edit::with(&text, 0);
+            let end = app.find.len();
+            app.find.put(end, false);
+            app.set_focus(Field::Find);
+            app.typed();
+        }
         app.mark = app.mark_goal();
         APP.set(Some(app));
         // El marco nuevo, sin barra de título, se aplica al recalcularlo

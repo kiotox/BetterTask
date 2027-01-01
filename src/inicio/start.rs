@@ -62,7 +62,7 @@ const TITLES: [&str; 3] = ["Todas", "Anclado", "Recientes"];
 pub enum What {
     /// De la lista o de los resultados: su puesto en el catálogo.
     App(usize),
-    /// Buscar lo escrito con Windows.
+    /// Buscar lo escrito en los archivos, con el explorador que esté puesto.
     Find,
     Pin(usize),
     Recent(usize),

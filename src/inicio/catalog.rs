@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use windows::core::Interface;
+use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
 
 use crate::barra::gfx::shell_pixels;
 use crate::sistema::helper;
@@ -223,6 +224,29 @@ fn installed() -> Vec<Entry> {
     list
 }
 
+/// De una aplicación de la Tienda: si puede abrirse como administrador (las de escritorio
+/// empaquetadas, como Spotify o Terminal) y la carpeta donde está instalada.
+pub fn package(id: &str) -> (bool, Option<String>) {
+    if !id.contains('!') {
+        return (false, None);
+    }
+    unsafe {
+        let path = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(&path, None) else { return (false, None) };
+        let key = |name: PCWSTR| {
+            let mut key = PROPERTYKEY::default();
+            PSGetPropertyKeyFromName(name, &mut key).ok().map(|_| key)
+        };
+        // 0 es una aplicación de escritorio; 1, una de las que solo viven en su caja
+        let desktop = key(w!("System.AppUserModel.HostEnvironment")).and_then(|k| item.GetUInt32(&k).ok()) == Some(0);
+        let folder = key(w!("System.AppUserModel.PackageInstallPath"))
+            .and_then(|k| item.GetString(&k).ok())
+            .map(|p| take_pwstr(p))
+            .filter(|p| Path::new(p).is_dir());
+        (desktop, folder)
+    }
+}
+
 /// Ni desinstaladores ni enlaces a páginas: no son aplicaciones.
 fn wanted(name: &str, id: &str, target: &str) -> bool {
     let (name, id, target) = (fold(name), id.to_lowercase(), target.to_lowercase());
@@ -358,6 +382,18 @@ pub fn rank(name: &str, query: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Solo en un Windows de verdad: `--ignored --nocapture` enseña lo que dice cada una.
+    #[test]
+    #[ignore]
+    fn store_apps_say_how_to_open_them() {
+        let list = installed();
+        let packaged: Vec<_> = list.iter().filter(|e| e.target.is_empty() && e.id.contains('!')).collect();
+        for e in &packaged {
+            println!("tienda: {} | {:?}", e.name, package(&e.id));
+        }
+        assert!(package(r"C:\no es una app.exe") == (false, None));
+    }
 
     fn entry(name: &str, icons: Icons) -> Entry {
         Entry { name: name.into(), id: format!("id {name}"), target: r"C:\x y\z.exe".into(), icons }

@@ -33,6 +33,8 @@ use crate::comun::settings::{rgba, Palette};
 pub const SHADOW: f32 = 14.0;
 const SHADOW_DROP: f32 = 3.0;
 /// Casi invisible, pero basta para que la ventana reciba el ratón en esa zona.
+/// Rojo del botón de cerrar señalado, el de Windows.
+const CLOSE_RED: Color = Color { r: 0.769, g: 0.169, b: 0.110, a: 1.0 };
 const TOUCH: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 / 255.0 };
 
 /// Un icono en sus dos tamaños de uso, en reposo y crecido, para que siempre salga nítido.
@@ -690,9 +692,20 @@ impl Gfx {
                                     self.icon(&icon.big, rect(cx - r, cy - r, cx + r, cy + r), 1.0);
                                 }
                             }
+                            // Como en Windows: el botón de cerrar sale al señalar la miniatura
+                            let close = card.close_area(i).filter(|_| card.hover == Some(i));
+                            let end = close.map_or(x + w - 6.0 * s, |c| c[0] - 2.0 * s);
                             brush.set(if cell.minimized { p.muted } else { p.text });
-                            let line = rect(x + 6.0 * s, base - 3.0 * s, x + w - 6.0 * s, y + h - 4.0 * s);
+                            let line = rect(x + 6.0 * s, base - 3.0 * s, end, y + h - 4.0 * s);
                             self.text(&cell.title, &fonts.title, &line, &brush);
+                            if let Some([cx, cy, cw, ch]) = close {
+                                if card.over_close {
+                                    brush.set(CLOSE_RED);
+                                    self.pill(cx, cy, cx + cw, cy + ch, 4.0 * s, &brush);
+                                }
+                                brush.set(if card.over_close { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { p.text });
+                                self.text(&"\u{E8BB}".into(), &fonts.small_glyph, &rect(cx, cy, cx + cw, cy + ch), &brush);
+                            }
                         }
                     }
                 }

@@ -2053,7 +2053,15 @@ impl State {
                 }
             }
             Act::File(path) => shell_open(&path.into()),
-            Act::Find(text) => shell_open(&format!("search-ms:query={}", percent(&text)).into()),
+            Act::Find(text) => {
+                // Con el explorador que esté puesto: el propio, o el de Windows
+                let windows = HSTRING::from(format!("search-ms:query={}", percent(&text)));
+                if self.config.files {
+                    open_files(&["--buscar", &text], windows);
+                } else {
+                    shell_open(&windows);
+                }
+            }
             Act::User => shell_open(&"ms-settings:yourinfo".into()),
             Act::Settings => shell_open(&"ms-settings:".into()),
             Act::Power(power) => {
@@ -2085,14 +2093,20 @@ impl State {
         };
         let pinned = self.start.pinned(app);
         let key = winlist::start_key(&id, &target);
+        // Las de la Tienda: solo las de escritorio se abren como administrador
+        let (admin, folder) = match target.is_empty() {
+            true => catalog::package(&id),
+            false => (true, std::path::Path::new(&target).parent().map(|p| p.to_string_lossy().into_owned())),
+        };
         let on_bar = self.model.is_pinned(&key);
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let add = |id: usize, text: PCWSTR| drop(AppendMenuW(menu, MF_STRING, id, text));
             add(OPEN, w!("Abrir"));
-            // Las de la Tienda no tienen ni lo uno ni lo otro
-            if !target.is_empty() {
+            if admin {
                 add(ADMIN, w!("Ejecutar como administrador"));
+            }
+            if folder.is_some() {
                 add(WHERE, w!("Abrir ubicación del archivo"));
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2110,7 +2124,19 @@ impl State {
         match chosen {
             OPEN => return self.do_start(Act::App(app)),
             ADMIN => shell_run(w!("runas"), &HSTRING::from(format!(r"shell:AppsFolder\{id}")), &HSTRING::new()),
-            WHERE => shell_run(w!("open"), &"explorer.exe".into(), &format!("/select,\"{target}\"").into()),
+            WHERE => {
+                let folder = folder.unwrap_or_default();
+                // Con el explorador que esté puesto; el de Windows deja además el .exe señalado
+                let windows = match target.is_empty() {
+                    true => format!("\"{folder}\""),
+                    false => format!("/select,\"{target}\""),
+                };
+                if self.config.files {
+                    open_files(&[&folder], "explorer.exe".into());
+                } else {
+                    shell_run(w!("open"), &"explorer.exe".into(), &windows.into());
+                }
+            }
             PIN => return self.start.toggle_pin(app),
             BAR if on_bar => return self.unpin(&key),
             BAR => {
@@ -3449,6 +3475,8 @@ impl State {
                 }
                 let hit = self.card.hit(at);
                 self.card.point(hit);
+                let over = self.card.close_hit(at).is_some();
+                self.card.point_close(over);
             }
             Ev::Leave(h) if h == self.card.hwnd => {
                 self.card.inside = false;
@@ -3456,6 +3484,7 @@ impl State {
                     return Ok(());
                 }
                 self.card.point(None);
+                self.card.point_close(false);
                 if self.card.shows_windows() {
                     self.later(T_CARD_CLOSE, CARD_DELAY_MS);
                 } else if self.card.lingers() {
@@ -3636,6 +3665,20 @@ impl State {
                 }
             }
             Ev::Up(h, button, at) if h == self.card.hwnd => {
+                // Botón de cerrar, o clic central como en Windows: cierra esa ventana
+                let shut = match button {
+                    Button::Left => self.card.close_hit(at),
+                    Button::Middle => self.card.hit(at).filter(|_| self.card.shows_windows()),
+                    _ => None,
+                };
+                if let Some(i) = shut.filter(|_| self.card.is_open()) {
+                    let w = self.card.cells[i].hwnd;
+                    unsafe {
+                        let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+                    }
+                    self.card.point_close(false);
+                    return Ok(());
+                }
                 if button == Button::Left && self.card.is_open() {
                     let target = self.card.hit(at).map(|i| self.card.cells[i].hwnd);
                     if target.is_some() || self.card.kind == Some(Kind::Perf) {
@@ -4065,9 +4108,9 @@ impl State {
             HSTRING::from(winlist::target_of(&app.key).as_path())
         };
         if app.key.is_files() {
-            open_files("explorer.exe".into());
+            open_files(&[], "explorer.exe".into());
         } else if self.config.files && app.key.is_explorer() {
-            open_files(target);
+            open_files(&[], target);
         } else {
             shell_open(&target);
         }
@@ -4753,13 +4796,14 @@ fn percent(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// Abre nuestro explorador en otro proceso. Si no arranca, `instead` con Windows.
-fn open_files(instead: HSTRING) {
+/// Abre nuestro explorador en otro proceso, con `args` detrás de `--archivos`. Si no arranca,
+/// `instead` con Windows.
+fn open_files(args: &[&str], instead: HSTRING) {
     if cfg!(feature = "prueba") {
-        return note("archivos inicio");
+        return note(&format!("archivos {}", if args.is_empty() { "inicio".into() } else { args.join(" ") }));
     }
     make_way();
-    let child = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--archivos").spawn());
+    let child = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--archivos").args(args).spawn());
     let Ok(mut child) = child else { return shell_open(&instead) };
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());

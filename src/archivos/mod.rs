@@ -41,7 +41,8 @@ fn give_up() {
     }
 }
 
-/// `args` es lo que sigue a `--archivos`: una carpeta o nada, que es Inicio.
+/// `args` es lo que sigue a `--archivos`: una carpeta o nada, que es Inicio. Con
+/// `--buscar texto` abre Inicio buscando ese texto.
 /// Para probar sin enseñar nada: `--foto archivo.bmp [carpeta]`.
 pub fn run(args: impl Iterator<Item = OsString>) {
     std::panic::set_hook(Box::new(|info| {
@@ -54,8 +55,11 @@ pub fn run(args: impl Iterator<Item = OsString>) {
     }
     let mut args = args.map(PathBuf::from).peekable();
     let photo = if args.next_if(|a| a.as_os_str() == "--foto").is_some() { args.next() } else { None };
+    // Lo que se escribió en Inicio: se busca en las carpetas de Inicio
+    let find = if args.next_if(|a| a.as_os_str() == "--buscar").is_some() { args.next() } else { None };
+    let find = find.map(|f| f.to_string_lossy().trim().to_string()).filter(|f| !f.is_empty());
     let open = args.next().and_then(place).filter(|p| p.is_dir() || shell::server(p));
-    if let Err(e) = app::run(open, photo) {
+    if let Err(e) = app::run(open, photo, find) {
         prefs::log(&format!("error: {e}"));
         give_up();
         std::process::exit(1);

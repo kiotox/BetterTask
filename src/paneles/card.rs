@@ -25,6 +25,8 @@ const CELL_PAD: f32 = 6.0;
 const THUMB: (f32, f32) = (208.0, 117.0);
 const MIN_CELL: f32 = 110.0;
 const ROWS: usize = 2;
+/// Lado del botón de cerrar de cada miniatura, en puntos.
+pub const CLOSE_SIDE: f32 = 20.0;
 /// Tamaño, en puntos, de la tarjeta de rendimiento.
 pub const PERF_SIZE: (f32, f32) = (300.0, 256.0);
 
@@ -145,6 +147,8 @@ pub struct Card {
     pub icon: Option<Icon>,
     pub cells: Vec<Cell>,
     pub hover: Option<usize>,
+    /// El ratón está sobre el botón de cerrar de la miniatura señalada.
+    pub over_close: bool,
     /// Punto de la línea de tiempo al que se está arrastrando, de 0 a 1.
     pub seek: Option<f32>,
     /// Icono de la bandeja que se está arrastrando.
@@ -192,6 +196,7 @@ impl Card {
             icon: None,
             cells: Vec::new(),
             hover: None,
+            over_close: false,
             seek: None,
             dragged: None,
             armed: None,
@@ -451,6 +456,7 @@ impl Card {
         self.icon = None;
         self.kind = None;
         self.hover = None;
+        self.over_close = false;
         self.inside = false;
         self.seek = None;
         self.dragged = None;
@@ -532,6 +538,31 @@ impl Card {
         }
     }
 
+
+    /// Botón de cerrar de una miniatura: al final de la línea del título.
+    pub fn close_area(&self, i: usize) -> Option<[f32; 4]> {
+        let cell = self.cells.get(i).filter(|_| matches!(self.kind, Some(Kind::Windows(_))))?;
+        let ([x, y, w, h], s) = (cell.area, self.scale);
+        let side = CLOSE_SIDE * s;
+        let top = y + h - TITLE * s + (TITLE * s - side) / 2.0 - 3.0 * s;
+        Some([(x + w - side - 4.0 * s).round(), top.round(), side, side])
+    }
+
+    /// Miniatura cuyo botón de cerrar está bajo el ratón.
+    pub fn close_hit(&self, at: POINT) -> Option<usize> {
+        let i = self.hit(at)?;
+        let [l, t, w, h] = self.close_area(i)?;
+        let (x, y) = (at.x as f32, at.y as f32);
+        (x >= l && x < l + w && y >= t && y < t + h).then_some(i)
+    }
+
+    /// Señala o deja el botón de cerrar.
+    pub fn point_close(&mut self, on: bool) {
+        if self.over_close != on {
+            self.over_close = on;
+            self.dirty = true;
+        }
+    }
 
     pub fn hit(&self, at: POINT) -> Option<usize> {
         let (x, y) = (at.x as f32, at.y as f32);
