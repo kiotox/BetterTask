@@ -136,6 +136,9 @@ pub fn input(lp: LPARAM) -> bool {
         return false;
     }
     let up = key.Flags & RI_KEY_BREAK != 0;
+    if key.VKey == VK_E.0 && TAP.with_borrow(|t| t.down.is_some()) && !answered(Instant::now()) {
+        WIN_E.set(Some(Instant::now()));
+    }
     // Las dos veces se pulsa lo mismo: la primera la confunde y la segunda es nuestro atajo
     let now = TAP.with_borrow_mut(|t| t.feed(key.VKey, up, Instant::now(), other_held));
     if now != Do::Nothing {
@@ -143,6 +146,34 @@ pub fn input(lp: LPARAM) -> bool {
         press_nothing();
     }
     now == Do::Open
+}
+
+thread_local! {
+    /// Última vez que se pulsó Win+E, si aún no se ha atendido, y última vez que se atendió.
+    static WIN_E: Cell<Option<Instant>> = const { Cell::new(None) };
+    static ANSWERED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+/// Lo que puede tardar en salir la ventana que abre Windows con Win+E.
+const WIN_E_WAIT: Duration = Duration::from_millis(1_500);
+/// Dentro de este tiempo es la misma pulsación.
+const SAME_PRESS: Duration = Duration::from_millis(600);
+
+fn answered(now: Instant) -> bool {
+    ANSWERED.get().is_some_and(|t| now - t < SAME_PRESS)
+}
+
+/// Si se acaba de pulsar Win+E. Cada pulsación se contesta una sola vez.
+pub fn take_win_e() -> bool {
+    let (now, down) = (Instant::now(), |k: u16| unsafe { GetAsyncKeyState(k as i32) } < 0);
+    if answered(now) {
+        return false;
+    }
+    let held = down(VK_E.0) && (down(VK_LWIN.0) || down(VK_RWIN.0));
+    let pressed = held || WIN_E.take().is_some_and(|t| now - t < WIN_E_WAIT);
+    if pressed {
+        ANSWERED.set(Some(now));
+    }
+    pressed
 }
 
 /// Si hay alguna tecla abajo, aparte de la Windows. Los botones del ratón no cuentan.

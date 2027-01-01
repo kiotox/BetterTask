@@ -133,6 +133,8 @@ const ZOOM: f32 = 1.4;
 const ZOOM_NEAR: f32 = 1.14;
 
 const HIDE_TIME: f32 = 0.280;
+/// Lo que se queda a la vista tras quitar algo desde su menú, que deja el ratón fuera de ella.
+const LINGER: Duration = Duration::from_millis(4_000);
 /// Lo que tarda en volver a esconderse al apartar el ratón.
 const HIDE_AGAIN_MS: u32 = 450;
 const CARD_DELAY_MS: u32 = 250;
@@ -232,6 +234,8 @@ enum Ev {
     Recall,
     /// La tecla Windows.
     StartKey,
+    /// Win+E, cuando Windows no hace caso de la orden del registro.
+    OpenFiles,
     Catalog,
     CatalogNews,
     /// Ha llegado lo que se le pidió al ayudante sobre accesos directos.
@@ -270,6 +274,8 @@ thread_local! {
     static QUEUE: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) };
     static CONTROLLER: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static SHELL_MSG: Cell<u32> = const { Cell::new(0) };
+    /// Win+E debe abrir nuestro explorador.
+    static INSTEAD: Cell<bool> = const { Cell::new(false) };
     static TRAY_OPEN: Cell<bool> = const { Cell::new(false) };
     static COVER_PENDING: Cell<bool> = const { Cell::new(false) };
     static RESTART_MSG: Cell<u32> = const { Cell::new(0) };
@@ -519,6 +525,16 @@ unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object:
     }
 }
 
+/// El Explorador enseña una ventana: si es la de Win+E, en su lugar va la nuestra.
+unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 && wine::is_windows_own(hwnd) && INSTEAD.get() && winkey::take_win_e() {
+        // Antes de que llegue a pintarse del todo
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        push(Ev::OpenFiles);
+    }
+}
+
 /// Las ventanas con las que Windows enseña un aviso o su centro de notificaciones. No hay otra
 /// forma de saber que ha llegado uno: a un programa sin empaquetar no se lo dice.
 unsafe fn shows_notices(hwnd: HWND) -> bool {
@@ -599,6 +615,8 @@ struct Bar {
     revealed: Option<Instant>,
     /// El ratón ha llegado a ella desde que salió.
     reached: bool,
+    /// Hasta cuándo sigue a la vista aunque el ratón no esté en ella.
+    linger: Option<Instant>,
     inside: bool,
     hide: Tween,
     scale: f32,
@@ -1010,6 +1028,7 @@ struct State {
     battery: HSTRING,
     peeking: bool,
     tray_hook: HWINEVENTHOOK,
+    explorer_hook: HWINEVENTHOOK,
     /// Barra original, para reconocer cuándo el Explorador se ha reiniciado de verdad.
     original: Option<HWND>,
     quit: bool,
@@ -1161,6 +1180,7 @@ impl State {
             battery: battery_text(),
             peeking: false,
             tray_hook: HWINEVENTHOOK::default(),
+            explorer_hook: HWINEVENTHOOK::default(),
             original: None,
             quit: false,
         };
@@ -1444,6 +1464,7 @@ impl State {
                     covered: false,
                     revealed: None,
                     reached: false,
+                    linger: None,
                     inside: false,
                     hide: Tween::at(0.0),
                     scale,
@@ -1790,6 +1811,10 @@ impl State {
                 let _ = UnhookWinEvent(self.tray_hook);
                 self.tray_hook = HWINEVENTHOOK::default();
             }
+            if !self.explorer_hook.is_invalid() {
+                let _ = UnhookWinEvent(self.explorer_hook);
+                self.explorer_hook = HWINEVENTHOOK::default();
+            }
             self.original = taskbar::primary();
             if let Some(tray) = self.original {
                 let mut pid = 0;
@@ -1797,6 +1822,10 @@ impl State {
                 self.tray_hook = SetWinEventHook(
                     EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_tray_shown),
                     pid, thread, WINEVENT_OUTOFCONTEXT,
+                );
+                self.explorer_hook = SetWinEventHook(
+                    EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_explorer_shown),
+                    pid, 0, WINEVENT_OUTOFCONTEXT,
                 );
             }
         }
@@ -2324,7 +2353,8 @@ impl State {
             r
         };
         let menu = self.start.is_open().then_some(self.start.bar);
-        let used = |b: &Bar| b.inside || open == Some(b.hwnd) || menu == Some(b.hwnd);
+        let lingers = |b: &Bar| b.linger.is_some_and(|t| Instant::now() < t);
+        let used = |b: &Bar| b.inside || lingers(b) || open == Some(b.hwnd) || menu == Some(b.hwnd);
         // Las llamadas sobre un juego se quedan todas mientras se use alguna
         let on = |b: &&Bar| self.summoned == Some(b.monitor);
         if self.summoned.is_some() && !self.bars.iter().filter(on).any(|b| used(b) || b.held || has(&reach(b))) {
@@ -2354,11 +2384,11 @@ impl State {
             self.bars.iter().zip(&bands).map(|(b, band)| called(b) || used(b) || coming(b) || together(b, *band)).collect();
         // Mientras el ratón esté cerca sin estar encima no habrá ningún aviso de que se va
         let waiting = self.bars.iter().zip(&keep).any(|(b, keep)| {
-            out(&b) && *keep && !used(b) && (!called(b) || has(&reach(b)))
+            out(&b) && *keep && (!used(b) || lingers(b)) && (lingers(b) || !called(b) || has(&reach(b)))
         });
         for (bar, keep) in self.bars.iter_mut().zip(keep) {
             if !keep {
-                bar.revealed = None;
+                (bar.revealed, bar.linger) = (None, None);
             }
         }
         if waiting {
@@ -3079,14 +3109,29 @@ impl State {
         Ok(())
     }
 
-    /// Abre el panel de ajustes rápidos por una de sus pestañas.
-    fn open_quick(&mut self, hwnd: HWND, tab: Tab) -> Result<()> {
+    /// Abre el panel de ajustes rápidos por una de sus pestañas; con `mixer`, con el volumen de
+    /// cada programa desplegado.
+    fn open_quick(&mut self, hwnd: HWND, tab: Tab, mixer: bool) -> Result<()> {
         self.quick.open(CONTROLLER.get(), WM_QUICK, tab);
+        self.quick.mixer = mixer;
         self.quick.light_theme = ThemeMode::Auto.is_light();
         self.quick.net = self.net.describe();
         self.turned = 0;
         self.gfx.keep_text(200);
         self.open_focused(hwnd, Kind::Quick)
+    }
+
+    /// Clic en un icono de Windows de la bandeja.
+    fn open_system(&mut self, system: tray::System) -> Result<()> {
+        let bar = self.card.bar;
+        self.close_card();
+        match system {
+            tray::System::Sound if self.config.quick => return self.open_quick(bar, Tab::Settings, true),
+            tray::System::Sound => shell_open(&"ms-settings:apps-volume".into()),
+            tray::System::Microphone => shell_open(&quick::MICROPHONE.into()),
+            tray::System::Security => shell_open(&tray::SECURITY.into()),
+        }
+        Ok(())
     }
 
     /// Algo ha cambiado en el panel: se repinta y, si ahora mide otra cosa, se recoloca.
@@ -3262,7 +3307,7 @@ impl State {
         match zone {
             calendar::BELL => {
                 if self.config.quick {
-                    return self.open_quick(self.card.bar, Tab::Notices);
+                    return self.open_quick(self.card.bar, Tab::Notices, false);
                 }
                 self.close_card();
                 self.give_focus_back();
@@ -3535,6 +3580,9 @@ impl State {
             }
             Ev::Up(h, button, at) if h == self.card.hwnd && self.card.shows(Kind::Tray) => {
                 if let Some(id) = self.tray_hit(at) {
+                    if let Some(system) = tray::system(id).filter(|_| button == Button::Left) {
+                        return self.open_system(system);
+                    }
                     if let Some(icon) = tray::adopted(id) {
                         self.close_card();
                         match (button, &icon.target) {
@@ -3600,6 +3648,11 @@ impl State {
             }
             Ev::Adopt => tray::adopt(),
             Ev::StartKey => self.toggle_start(None)?,
+            Ev::OpenFiles => {
+                // La tecla no la hemos recibido nosotros: sin esto, la ventana saldría detrás
+                front::take(CONTROLLER.get());
+                open_files(&[], "explorer.exe".into());
+            }
             Ev::Catalog => {
                 let scale = self.bars.iter().map(|b| b.scale).fold(1.0, f32::max);
                 self.read_catalog(scale);
@@ -3710,7 +3763,7 @@ impl State {
                     if bar.tucked() {
                         return Ok(());
                     }
-                    (bar.inside, bar.reached) = (true, true);
+                    (bar.inside, bar.reached, bar.linger) = (true, true, None);
                 }
                 self.point_play(h, Some(at));
                 self.hover(h, Some(at))?;
@@ -3769,7 +3822,7 @@ impl State {
                         (CLOCK, Button::Left) if open != Some(Kind::Calendar) => self.open_focused(h, Kind::Calendar)?,
                         (POWER, Button::Left) if open != Some(Kind::Power) => self.open_focused(h, Kind::Power)?,
                         (QUICK, Button::Left) if self.config.quick && open != Some(Kind::Quick) => {
-                            self.open_quick(h, Tab::Settings)?
+                            self.open_quick(h, Tab::Settings, false)?
                         }
                         (QUICK, Button::Left) if self.config.quick => self.give_focus_back(),
                         (TRAY | CLOCK | POWER, Button::Left) => self.give_focus_back(),
@@ -4137,7 +4190,9 @@ impl State {
     }
 
     fn apply_win_e(&self) {
-        wine::apply(self.config.files && self.config.win_e);
+        let on = self.config.files && self.config.win_e;
+        INSTEAD.set(on);
+        wine::apply(on);
     }
 
     fn mark_status(&mut self) {
@@ -4326,6 +4381,13 @@ impl State {
             bar.inside = false;
         }
         self.hover(hwnd, None)?;
+        // El menú sale fuera de la isla: al elegir en él, el ratón ya no está en ella. Si se ha
+        // quitado o cerrado algo, se queda un momento por si se quiere seguir
+        if matches!(chosen, PIN | CLOSE) {
+            if let Some(bar) = self.bar(hwnd).filter(|b| b.revealed.is_some()) {
+                bar.linger = Some(Instant::now() + LINGER);
+            }
+        }
         self.later(T_HIDE, HIDE_AGAIN_MS);
 
         match chosen {

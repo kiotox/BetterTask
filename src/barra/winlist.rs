@@ -339,6 +339,12 @@ pub fn overlap(a: &RECT, b: &RECT) -> bool {
     a.right.min(b.right) - a.left.max(b.left) > 2 && a.bottom.min(b.bottom) - a.top.max(b.top) > 2
 }
 
+/// Chrome, Edge y los demás de su familia, y Firefox, al poner un vídeo a pantalla completa con
+/// la ventana maximizada la dejan maximizada y solo le quitan el marco.
+fn browser_fullscreen(style: WINDOW_STYLE, class: &str) -> bool {
+    style & (WS_CAPTION | WS_THICKFRAME) == WINDOW_STYLE(0) && (class.starts_with("Chrome_WidgetWin_") || class == "MozillaWindowClass")
+}
+
 /// Si `hwnd` es una aplicación a pantalla completa, el monitor que ocupa.
 pub fn fullscreen_monitor(hwnd: HWND) -> Option<HMONITOR> {
     unsafe {
@@ -346,8 +352,10 @@ pub fn fullscreen_monitor(hwnd: HWND) -> Option<HMONITOR> {
             return None;
         }
         // Una ventana maximizada también llena el monitor si no hay hueco reservado, y
-        // algunas no tienen marco. Lo que va a pantalla completa deja de estar maximizado.
-        if IsZoomed(hwnd).as_bool() {
+        // algunas no tienen marco. Lo que va a pantalla completa deja de estar maximizado,
+        // menos en los navegadores.
+        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+        if IsZoomed(hwnd).as_bool() && !browser_fullscreen(style, &class_name(hwnd)) {
             return None;
         }
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -659,6 +667,14 @@ pub fn own_icon(hwnd: HWND) -> Option<HICON> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maximized_browser_without_a_frame_is_fullscreen() {
+        // Estilos leídos de Chrome, maximizado y con un vídeo a pantalla completa
+        let (maximized, full) = (WINDOW_STYLE(0x17CF0000), WINDOW_STYLE(0x170B0000));
+        assert!(browser_fullscreen(full, "Chrome_WidgetWin_1") && !browser_fullscreen(maximized, "Chrome_WidgetWin_1"));
+        assert!(browser_fullscreen(full, "MozillaWindowClass") && !browser_fullscreen(full, "OtraClase"));
+    }
     use windows::Win32::Foundation::RECT;
 
     #[test]

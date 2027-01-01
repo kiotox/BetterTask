@@ -27,6 +27,8 @@ const GAP: f32 = 8.0;
 const TILE: (f32, f32) = ((INNER - GAP) / 2.0, 50.0);
 /// Hueco de la barra de un deslizador dentro de su zona.
 const INSET: f32 = 8.0;
+/// Página de Configuración del micrófono que se está usando.
+pub const MICROPHONE: &str = "ms-settings:sound-defaultinputproperties";
 const LINE: f32 = 15.0;
 const SLIDE: f32 = 0.200;
 /// Lado de los iconos de los programas.
@@ -86,6 +88,8 @@ pub enum Id {
     App(usize),
     Light(usize),
     Tile(Tile),
+    /// Configuración del micrófono, al final de su botón.
+    MicPage,
     /// Un reparto de pantallas de `SCREENS`.
     Screens(usize),
     /// Configuración de pantalla, debajo de los repartos.
@@ -152,7 +156,7 @@ pub struct Quick {
     folded: Vec<String>,
     icons: HashMap<String, Option<Bitmap>>,
     outputs: bool,
-    mixer: bool,
+    pub mixer: bool,
     editing: bool,
     order: Vec<(Tile, bool)>,
     /// Dónde se pinta cada botón mientras se recolocan.
@@ -417,6 +421,10 @@ impl Quick {
         for (i, tile) in tiles.iter().enumerate() {
             let [x, dy] = spot(i);
             add(Id::Tile(*tile), [x, *y + dy, TILE.0, TILE.1]);
+            if *tile == Tile::Mic && !self.editing {
+                // Va encima de su botón, que solo lo silencia
+                add(Id::MicPage, [x + TILE.0 - 32.0, *y + dy, 32.0, TILE.1]);
+            }
         }
         *y += tiles.len().div_ceil(2) as f32 * (TILE.1 + GAP);
         if self.choosing && !self.editing && tiles.contains(&Tile::Cast) {
@@ -696,6 +704,7 @@ impl Quick {
                 }
                 self.choosing = false;
             }
+            Id::MicPage => return Some(Act::Page(MICROPHONE)),
             Id::Cast => return Some(Act::Page("ms-settings:display")),
             Id::Tile(tile) => return Some(outside(tile)),
             Id::Edit => {
@@ -1075,6 +1084,11 @@ impl Quick {
                 }
             }
             Id::Tile(tile) => self.draw_tile(pen, tile, a, hot),
+            Id::MicPage => {
+                button(9.0);
+                let on = self.tile_look(Tile::Mic).2;
+                pen.text("\u{E713}", &f.small_glyph, a, if on { p.back } else if hot { p.text } else { p.muted });
+            }
             Id::Edit => foot(if self.editing { "Hecho" } else { "Editar botones" }),
             Id::Settings => foot("Configuración"),
             Id::CloseAll => foot("Cerrar todas"),
@@ -1137,7 +1151,7 @@ impl Quick {
         let state = if self.editing { if shown { "Se ve" } else { "Escondido" } } else { state };
         // Se abre en otra parte: Windows no deja cambiarlo desde aquí
         let away = !self.editing && tile != Tile::Mic;
-        let end = if away || self.editing { 20.0 } else { 6.0 };
+        let end = if away || self.editing { 20.0 } else { 32.0 };
         pen.text(name, &f.heading, [x + 42.0, y + 8.0, w - 42.0 - end, 18.0], ink(p.text));
         pen.text(state, &f.artist, [x + 42.0, y + 25.0, w - 42.0 - end, 15.0], if on { dim(p.back, 0.85) } else { ink(p.muted) });
         if self.editing {
@@ -1216,7 +1230,7 @@ fn outside(tile: Tile) -> Act {
         Tile::Nearby => Act::Page("ms-settings:crossdevice"),
         Tile::Access => Act::Page("ms-settings:easeofaccess"),
         Tile::Theme => Act::Page("ms-settings:colors"),
-        Tile::Mic => Act::Page("ms-settings:sound"),
+        Tile::Mic => Act::Page(MICROPHONE),
     }
 }
 
@@ -1311,12 +1325,27 @@ mod tests {
                 assert!(x >= EDGE - 0.01 && x + w <= WIDTH - EDGE + 0.01, "{:?}", z.id);
                 assert!(!z.body || y + h <= content + 0.01, "{:?}", z.id);
                 for o in &zones[i + 1..] {
-                    // El aspa de una notificación va sobre ella a propósito
-                    let cross = matches!((z.id, o.id), (Id::Notice(a), Id::NoticeClose(b)) if a == b);
+                    // El aspa de una notificación y los ajustes del micrófono van encima a propósito
+                    let cross = matches!((z.id, o.id), (Id::Notice(a), Id::NoticeClose(b)) if a == b)
+                        || (z.id, o.id) == (Id::Tile(Tile::Mic), Id::MicPage);
                     assert!(z.body != o.body || cross || !inside(z.area, o.area), "{:?} {:?}", z.id, o.id);
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_microphone_can_be_silenced_and_set_up() {
+        let mut q = full();
+        let [x, y, w, h] = q.area(Id::Tile(Tile::Mic)).unwrap();
+        // Por si la pantalla no da para tanto
+        q.scroll = q.room();
+        let y = y + TOP - q.scroll + h / 2.0;
+        assert_eq!((q.hit(x + 20.0, y), q.hit(x + w - 10.0, y)), (Some(Id::Tile(Tile::Mic)), Some(Id::MicPage)));
+        assert_eq!(q.activate(Id::MicPage), Some(Act::Page(MICROPHONE)));
+        assert_eq!((q.activate(Id::Tile(Tile::Mic)), q.audio.mic), (None, Some(true)));
+        q.editing = true;
+        assert_eq!(q.area(Id::MicPage), None);
     }
 
     #[test]

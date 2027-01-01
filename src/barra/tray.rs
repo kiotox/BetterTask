@@ -151,6 +151,39 @@ struct Entry {
     adopted: bool,
 }
 
+/// Iconos de Windows que abren algo propio: su clic de siempre no vale con la barra original
+/// escondida, o lo que abre no es lo que se espera.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum System {
+    Security,
+    Sound,
+    Microphone,
+}
+
+/// Página de la aplicación Seguridad de Windows.
+pub const SECURITY: &str = "windowsdefender:";
+
+const fn guid(value: u128) -> u128 {
+    // Como llega en los avisos: los bytes del GUID tal cual están en la memoria
+    unsafe { std::mem::transmute::<GUID, u128>(GUID::from_u128(value)) }
+}
+
+const SYSTEM: [(u128, System); 3] = [
+    (guid(0xBA82E2DC_F405_47AD_B032_CF0FAA0E3933), System::Security),
+    (guid(0x7820AE73_23E3_4229_82C1_E41CB67D5B9C), System::Sound),
+    (guid(0x7820AE82_23E3_4229_82C1_E41CB67D5B9C), System::Microphone),
+];
+
+fn system_of(key: &Key, name: &str) -> Option<System> {
+    let known = SYSTEM.iter().find(|s| s.0 == key.guid).map(|s| s.1);
+    known.or_else(|| name.starts_with("securityhealthsystray:").then_some(System::Security))
+}
+
+/// Cuál de los de Windows es, si es uno de los que se atienden aquí.
+pub fn system(id: u32) -> Option<System> {
+    ENTRIES.with_borrow(|l| l.iter().find(|e| e.id == id).and_then(|e| system_of(&e.key, &e.name)))
+}
+
 /// Icono listo para enseñar.
 pub struct Shown {
     pub id: u32,
@@ -564,21 +597,28 @@ pub struct Adopted {
 
 /// Nada si el icono recibe los clics normalmente.
 pub fn adopted(id: u32) -> Option<Adopted> {
+    let security = system(id) == Some(System::Security);
     let (hwnd, tip) = ENTRIES.with_borrow(|l| {
         l.iter().find(|e| e.id == id && e.adopted).map(|e| (window(e.key.hwnd), e.tip.clone()))
     })?;
     let mut pid = 0;
     let target = unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if security {
+            Some(SECURITY.to_string())
         // Las de la Tienda se abren por su identidad, no por su ruta
-        if let Some(aumid) = process_aumid(pid) {
+        } else if let Some(aumid) = process_aumid(pid) {
             Some(format!(r"shell:AppsFolder\{aumid}"))
         } else {
             // Abrir otra vez un programa auxiliar, sin ventana propia, no serviría de nada
             Some(exe_of(pid)).filter(|exe| !exe.is_empty() && has_window(pid))
         }
     };
-    let name = if tip.is_empty() { program_name(hwnd) } else { tip };
+    let name = match tip.is_empty() {
+        true if security => "Seguridad de Windows".into(),
+        true => program_name(hwnd),
+        false => tip,
+    };
     Some(Adopted { name, target: target.map(HSTRING::from) })
 }
 
@@ -736,6 +776,19 @@ mod tests {
         };
         assert_eq!((ask(1), ask(2), ask(3)), (Some((-20, 1000)), Some((32, 44)), None));
         ENTRIES.with_borrow_mut(Vec::clear);
+    }
+
+    #[test]
+    fn windows_icons_are_recognized() {
+        let mut notice = block(NIM_ADD, NIF_GUID);
+        // {7820AE73-23E3-4229-82C1-E41CB67D5B9C}, como lo escribe Windows
+        let sound = [0x73, 0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C];
+        notice[944..960].copy_from_slice(&sound);
+        let key = parse(&notice).unwrap().key;
+        assert_eq!(system_of(&key, ""), Some(System::Sound));
+        let other = Key { hwnd: 1, uid: 1, guid: 0 };
+        assert_eq!(system_of(&other, "securityhealthsystray:1"), Some(System::Security));
+        assert_eq!(system_of(&other, "spotify:1"), None);
     }
 
     #[test]

@@ -39,7 +39,7 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Clic en el icono sobre la carátula | Trae al frente la aplicación que suena |
 | Rueda sobre el reproductor | Volumen de esa aplicación, no el general |
 | Clic en CPU / GPU / RAM | Historial de los últimos 3 minutos; otro clic lo cierra |
-| Clic en la flecha ˄ | Aplicaciones en segundo plano; dentro, cada icono recibe los clics como en la barra original. Se cierra con Esc, al pulsar fuera o al apartar el ratón. Los iconos se ordenan arrastrándolos |
+| Clic en la flecha ˄ | Aplicaciones en segundo plano; dentro, cada icono recibe los clics como en la barra original. El de Seguridad de Windows abre su aplicación; el de sonido, el volumen de cada programa; el del micrófono, su página de Configuración. Se cierra con Esc, al pulsar fuera o al apartar el ratón. Los iconos se ordenan arrastrándolos |
 | Clic en el icono de red | Configuración → Red e Internet |
 | Clic derecho en un hueco | Añadir aplicación o acceso directo, configuración, restablecer la posición, Administrador de tareas, ver la original 15 s, salir |
 | Ajustes / rueda encima | Panel de ajustes rápidos y notificaciones / volumen. El número es cuántas notificaciones hay |
@@ -110,7 +110,7 @@ Lo abren la carpeta de la barra y Win+E. Va en un proceso aparte: si falla, la b
 
 Para volver al de Windows, desactiva **Explorador de archivos propio** en la configuración. No cambia el explorador predeterminado. También se abre con `BetterTask.exe --archivos [carpeta]`; guarda sus opciones en `BetterTask-archivos.ini`, junto al `.exe`, y sus fallos en `BetterTask-archivos.log`.
 
-**Win+E** es de Windows y no se puede quedar otro programa con él, así que la barra cambia lo que abre: mientras está abierta crea en `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` la orden de abrir este explorador, solo para tu usuario. La quita al cerrarse, al fallar (el vigilante) o al desmarcar **Win+E abre el explorador propio** o **Explorador de archivos propio**, y Windows la olvida al cerrar la sesión o apagar el PC, aunque sea de golpe. Si esa orden ya es de otro programa, no la toca. También cambia lo que abre «ventana nueva» en el icono del Explorador de la barra original.
+**Win+E** es de Windows y no se puede quedar otro programa con él, así que la barra cambia lo que abre: mientras está abierta crea en `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` la orden de abrir este explorador, solo para tu usuario. La quita al cerrarse, al fallar (el vigilante) o al desmarcar **Win+E abre el explorador propio** o **Explorador de archivos propio**, y Windows la olvida al cerrar la sesión o apagar el PC, aunque sea de golpe. Si esa orden ya es de otro programa, no la toca. También cambia lo que abre «ventana nueva» en el icono del Explorador de la barra original. Windows 11 26H2 no hace caso de esa orden y enseña una ventana que ya tiene preparada: cuando sale una del Explorador justo al pulsar Win+E, la barra la cierra y abre este en su lugar. Puede verse un instante.
 
 ## Atajos de Windows
 
@@ -154,7 +154,6 @@ Las ventanas que Windows acopla a un lado o a una esquina también llegan hasta 
 ## Límites actuales
 
 - Los iconos en segundo plano se reciben con una ventana propia que los reenvía a la barra original, sin entrar en otros programas. Algunas aplicaciones que ya estaban abiertas no vuelven a mandar su icono; se toman de la lista de iconos de Windows, comprobando con la barra original que siguen ahí. En esos, hasta que se reinicie la aplicación con esta barra abierta, el clic izquierdo abre la aplicación y el derecho ofrece verla en la barra original, porque su menú propio no se puede abrir desde aquí.
-- Un vídeo a pantalla completa en Chrome o similares, abierto desde una ventana maximizada, no se reconoce como pantalla completa: la barra se esconde, pero no se quita del todo.
 - El Explorador sigue funcionando debajo (hace falta para el escritorio y las notificaciones), así que lo que gasta esta barra se suma a lo suyo.
 
 ## Compilar
