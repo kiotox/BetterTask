@@ -186,7 +186,7 @@ const WM_QUICK: u32 = WM_APP + 7;
 const WM_NOTICES: u32 = WM_APP + 8;
 const WM_FAKE_MOUSE: u32 = WM_APP + 9;
 const WM_SOUND: u32 = WM_APP + 10;
-/// Una ventana del Explorador es la de Win+E.
+/// Ya se sabe qué enseña una ventana del Explorador: está en `wine::news`.
 const WM_WIN_E: u32 = WM_APP + 11;
 /// Esc mientras se arrastra: la barra no tiene el teclado.
 const ESCAPE_KEY: i32 = 1;
@@ -287,6 +287,8 @@ thread_local! {
     static COVER_PENDING: Cell<bool> = const { Cell::new(false) };
     static RESTART_MSG: Cell<u32> = const { Cell::new(0) };
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Ventanas de la última pulsación de Win+E de las que ya se sabe qué enseñan.
+    static WIN_E_SEEN: RefCell<Vec<wine::Seen>> = const { RefCell::new(Vec::new()) };
     static CHANGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Dónde está el ratón simulado, en la versión de prueba.
     static FAKE_MOUSE: Cell<POINT> = const { Cell::new(POINT { x: 0, y: 0 }) };
@@ -406,12 +408,19 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_NOTICES => push(Ev::Notices(wp.0)),
         WM_SOUND => push(Ev::Sound(wp.0 != 0)),
         WM_WIN_E => {
-            let window = HWND(wp.0 as *mut _);
-            // Si no se puede cerrar, se queda a la vista: nunca se esconde
-            if INSTEAD.get() && wine::is_windows_own(window) && winkey::answer_win_e(lp.0 as usize) {
-                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-                push(Ev::OpenFiles);
-                SetTimer(Some(hwnd), T_WIN_E, 50, None);
+            for seen in wine::news() {
+                let (press, answer) = (seen.press, winkey::answer_win_e(seen.press, seen.window, seen.is_win_e()));
+                // La que toca puede ser otra de la misma pulsación, de la que se supo antes
+                let ready = WIN_E_SEEN.with_borrow_mut(|l| {
+                    l.retain(|s| s.press == press);
+                    l.push(seen);
+                    answer.filter(|w| l.iter().any(|s| s.window == *w && s.still_there()))
+                });
+                let Some(window) = ready.filter(|_| INSTEAD.get()) else { continue };
+                // Si no acepta cerrarse, se queda a la vista: nunca se esconde
+                if PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() {
+                    push(Ev::OpenFiles);
+                }
             }
         }
         WM_INPUT => {
@@ -556,6 +565,7 @@ unsafe extern "system" fn on_explorer_shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND
     if object == OBJID_WINDOW.0 && INSTEAD.get() && wine::is_windows_own(hwnd) {
         if let Some(press) = winkey::win_e() {
             wine::recognize(hwnd, press, CONTROLLER.get(), WM_WIN_E);
+            SetTimer(Some(CONTROLLER.get()), T_WIN_E, 50, None);
         }
     }
 }

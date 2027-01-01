@@ -13,6 +13,8 @@
 //! vigilante. Las claves son volátiles: si se va la luz, Windows no las conserva. Se apunta
 //! cuáles se han creado para borrar esas y ninguna más.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result, PCWSTR};
@@ -23,6 +25,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::barra::winlist::title;
 use crate::comun::util::{class_name, log, reg_dword, reg_string, take_pwstr, wide};
 
 const BASE: &str = r"Software\Classes";
@@ -40,32 +43,77 @@ pub fn is_windows_own(hwnd: HWND) -> bool {
 /// Lo que se espera a saber qué enseña una ventana.
 const LOOK: Duration = Duration::from_millis(700);
 
-/// Mira si lo que enseña la ventana es lo que abre Windows con Win+E y, solo entonces, avisa
-/// con `message` a `to`: la ventana en `WPARAM` y la pulsación en `LPARAM`. A la ventana no se
-/// le hace nada: si el Explorador no contesta, o la barra se cierra, sigue como estaba.
+/// Preguntas sin contestar a la vez: con el Explorador colgado no se amontonan.
+const MOST: usize = 4;
+static ASKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Lo que se ha sabido de una ventana.
+pub struct Seen {
+    pub press: usize,
+    pub window: isize,
+    /// Su título, si enseña lo que abre Windows con Win+E.
+    title: Option<String>,
+}
+
+impl Seen {
+    pub fn is_win_e(&self) -> bool {
+        self.title.is_some()
+    }
+
+    /// Si sigue donde estaba: al ir a otra carpeta cambia de título.
+    pub fn still_there(&self) -> bool {
+        let hwnd = HWND(self.window as *mut _);
+        is_windows_own(hwnd) && self.title.as_ref().is_some_and(|t| *t == title(hwnd))
+    }
+}
+
+static NEWS: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+/// Lo que se ha sabido desde la última vez.
+pub fn news() -> Vec<Seen> {
+    NEWS.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
+}
+
+/// Mira si lo que enseña la ventana es lo que abre Windows con Win+E. Lo deja en `news` y avisa
+/// con `message` a `to`. A la ventana no se le hace nada: si el Explorador no contesta, o la
+/// barra se cierra, sigue como estaba.
 pub fn recognize(hwnd: HWND, press: usize, to: HWND, message: u32) {
-    let (raw, to) = (hwnd.0 as usize, to.0 as isize);
+    if ASKING.fetch_add(1, Ordering::SeqCst) >= MOST {
+        // Sin respuesta no se cierra ninguna de esa pulsación
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    let (window, to) = (hwnd.0 as isize, to.0 as isize);
     // El Explorador puede tardar en contestar: no en el hilo de la barra
     std::thread::spawn(move || unsafe {
+        let hwnd = HWND(window as *mut _);
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let place = wait_for_place(HWND(raw as *mut _));
+        let place = wait_for_place(hwnd);
         if com.is_ok() {
             CoUninitialize();
         }
-        if place.is_some_and(|p| is_win_e_place(&p)) {
-            let _ = PostMessageW(Some(HWND(to as *mut _)), message, WPARAM(raw), LPARAM(press as isize));
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+        let title = place.filter(|p| is_win_e_place(&p.0)).map(|p| p.1);
+        if let Ok(mut news) = NEWS.lock() {
+            news.push(Seen { press, window, title });
         }
+        let _ = PostMessageW(Some(HWND(to as *mut _)), message, WPARAM(0), LPARAM(0));
     });
 }
 
-/// Ruta de lo que enseña, o su `::{GUID}` si no está en el disco; nada si no se llega a saber.
-unsafe fn wait_for_place(hwnd: HWND) -> Option<String> {
+/// Ruta de lo que enseña, o su `::{GUID}` si no está en el disco, y su título entonces; nada si
+/// no se llega a saber.
+unsafe fn wait_for_place(hwnd: HWND) -> Option<(String, String)> {
     let start = Instant::now();
     let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
     while start.elapsed() < LOOK && IsWindow(Some(hwnd)).as_bool() {
-        // Mientras no ha llegado a ningún sitio, da error
-        if let Some(place) = place(&windows, hwnd).ok().filter(|p| !p.is_empty()) {
-            return Some(place);
+        // Mientras no ha llegado a ningún sitio, da error. El título es de ese sitio si no se
+        // ha movido mientras se leía
+        if let Some(at) = place(&windows, hwnd).ok().filter(|p| !p.is_empty()) {
+            let title = title(hwnd);
+            if !title.is_empty() && place(&windows, hwnd).is_ok_and(|p| p == at) {
+                return Some((at, title));
+            }
         }
         std::thread::sleep(Duration::from_millis(15));
     }
