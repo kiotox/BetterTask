@@ -63,7 +63,7 @@ pub fn set_for(exe: &Path, on: bool) {
         util::log("no se ha podido crear la tarea de inicio: queda la clave Run, que tarda más");
     }
     let _ = std::fs::remove_file(&file);
-    // Pedirlo en el menú también deshace la desactivación de Windows
+    // Pedirlo en la configuración también deshace la desactivación de Windows
     if disabled(&reg_binary(APPROVED, NAME)) {
         delete(APPROVED);
     }
@@ -112,7 +112,7 @@ fn task(exe: &Path, user: &str) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Abre la barra de tareas BetterTask al iniciar sesión. Se quita con «Iniciar con Windows», en el menú de la barra.</Description>
+    <Description>Abre la barra de tareas BetterTask al iniciar sesión. Se quita con «Iniciar con Windows», en la configuración de BetterTask.</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>

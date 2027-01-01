@@ -9,11 +9,11 @@ Barra de tareas minimalista para Windows 11, escrita en Rust, con su menú de in
 1. Baja [`BetterTask-Instalador.exe`](https://github.com/kiotox/BetterTask/raw/main/instalador/BetterTask-Instalador.exe) y ábrelo.
 2. Elige si quieres que se inicie con Windows y pulsa **Instalar**.
 
-No pide permisos de administrador: se instala solo para tu usuario, en `%LOCALAPPDATA%\Programs\BetterTask`, con un acceso en el menú de inicio. El instalador no está firmado, así que Windows puede avisar de que no lo reconoce: **Más información** → **Ejecutar de todas formas**.
+No pide permisos de administrador: se instala solo para tu usuario, en `%LOCALAPPDATA%\Programs\BetterTask`, con dos accesos en el menú de inicio: la barra y su configuración. El instalador no está firmado, así que Windows puede avisar de que no lo reconoce: **Más información** → **Ejecutar de todas formas**.
 
 **Actualizar**: abre el instalador de la versión nueva; conserva los ajustes. Si usabas BetterTask desde otra carpeta sin instalar, la primera vez copia sus ajustes y deja esa carpeta como está.
 
-**Desinstalar**: Configuración → Aplicaciones → Aplicaciones instaladas → BetterTask. Vuelve la barra de Windows y se quitan el programa, su acceso y el inicio con Windows. Los ajustes se conservan, salvo que marques **Borrar también mis ajustes**.
+**Desinstalar**: Configuración → Aplicaciones → Aplicaciones instaladas → BetterTask. Vuelve la barra de Windows y se quitan el programa, sus accesos y el inicio con Windows. Los ajustes se conservan, salvo que marques **Borrar también mis ajustes**.
 
 Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere, `--sin-inicio` o `--sin-abrir`), y `BetterTask.exe --desinstalar --callado` (y `--ajustes` para borrarlos).
 
@@ -30,7 +30,7 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Soltar un programa o un acceso directo en la isla de aplicaciones | Lo añade a la barra |
 | Ratón sobre una aplicación abierta | Vista previa de sus ventanas; clic en una para ir a ella |
 | Arrastrar una aplicación | La cambia de sitio, en los dos monitores. Esc o soltar lejos de la barra lo cancela |
-| Arrastrar una isla por cualquier parte que no sea una aplicación (Inicio, reproductor, monitor, reloj, bordes) | La lleva a cualquier punto de su pantalla o, con «Ancladas a los bordes», al borde más cercano. Alt suelta el imán y Esc la devuelve a su sitio |
+| Arrastrar una isla por cualquier parte que no sea una aplicación (Inicio, reproductor, monitor, reloj, bordes) | La lleva a cualquier punto de su pantalla o, con «En los bordes», al borde más cercano. Alt suelta el imán y Esc la devuelve a su sitio |
 | Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio |
 | Clic en Inicio, o tecla Windows | Menú de inicio propio |
 | Botón ▶ del reproductor | Reproduce o pausa |
@@ -41,23 +41,26 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Clic en CPU / GPU / RAM | Historial de los últimos 3 minutos; otro clic lo cierra |
 | Clic en la flecha ˄ | Aplicaciones en segundo plano; dentro, cada icono recibe los clics como en la barra original. Se cierra con Esc, al pulsar fuera o al apartar el ratón. Los iconos se ordenan arrastrándolos |
 | Clic en el icono de red | Configuración → Red e Internet |
-| Clic derecho en un hueco | Añadir aplicación o acceso directo, pantallas, opciones, tema, bloquear o restablecer la posición, Administrador de tareas, ver la original 15 s, salir |
+| Clic derecho en un hueco | Añadir aplicación o acceso directo, configuración, restablecer la posición, Administrador de tareas, ver la original 15 s, salir |
 | Ajustes / rueda encima | Panel de ajustes rápidos y notificaciones / volumen. El número es cuántas notificaciones hay |
 | Clic en el reloj | Calendario de 7 días o de mes; su campana abre las notificaciones |
 
-## Opciones
+## Configuración
 
-Se activan y desactivan en el menú de clic derecho. Vienen todas activadas, salvo «Bloquear posición». Las islas vienen libres y el encendido, en el menú de inicio.
+Se abre con clic derecho en un hueco de la barra → **Configuración de BetterTask…**, desde el menú de inicio o con `BetterTask.exe --configurar`. Cada cambio se aplica al momento. Con la barra cerrada también se puede usar: los cambios se ven al abrirla. Con el teclado: Tab y flechas para recorrerla, flechas a los lados para cambiar de valor y Espacio o Intro para pulsar.
 
-- **Pantallas**: en todas, o solo en la que se elija por su nombre. En las demás no hay islas ni zona sensible, y la barra original sigue oculta. La barra enseña siempre las ventanas de todas las pantallas. Si se desconecta la elegida, pasa a la principal y vuelve con ella.
+Vienen todas las opciones activadas, salvo «Bloquear posición». Las islas vienen libres y el encendido, en el menú de inicio.
+
+- **Tema**: como Windows, claro u oscuro.
+- **Pantalla**: en todas, o solo en la que se elija por su nombre. En las demás no hay islas ni zona sensible, y la barra original sigue oculta. La barra enseña siempre las ventanas de todas las pantallas. Si se desconecta la elegida, pasa a la principal y vuelve con ella.
 
 - **Tamaño**: pequeña (44 puntos de alto, 40 la clásica) o normal (56 y 48).
 
 - **Barra flotante**: separada del borde, con iconos que crecen al pasar el ratón. Desactivada, la barra ocupa todo el ancho como la original.
 - **Islas**: la barra flotante se reparte en tres: reproductor y monitor junto al borde izquierdo, Inicio y aplicaciones en el centro, y el resto junto al derecho. Si no hay nada que enseñar a la izquierda, quedan dos. Si falta sitio ceden, por este orden, el reproductor, el monitor, la posición del centro y los iconos. Desactivada, la barra va de una pieza.
 - **Botón de encendido**: en el menú de inicio o en una de las tres islas; sin «Islas», en la barra. Donde esté, abre bloquear, suspender, cerrar sesión, reiniciar y apagar. Al llevarlo a una isla desaparece del menú de inicio.
-- **Posición de las islas**: «Libres», donde se suelten, o «Ancladas a los bordes», que las deja siempre pegadas al borde más cercano de los cuatro. Al volver a «Libres» regresan a donde estaban, salvo las que se hayan movido entretanto.
-- **Bloquear posición**: las islas no se pueden arrastrar. **Restablecer posición** devuelve a su sitio las de ese monitor.
+- **Posición de las islas**: «Libres», donde se suelten, o «En los bordes», que las deja siempre pegadas al borde más cercano de los cuatro. Al volver a «Libres» regresan a donde estaban, salvo las que se hayan movido entretanto.
+- **Bloquear posición**: las islas no se pueden arrastrar. **Restablecer posición**, en el clic derecho de la barra, devuelve a su sitio las de ese monitor.
 - **Ocultar cuando una ventana la tape**: isla por isla. La que queda tapada se va por el borde más cercano (evitando los que dan a otro monitor) y deja allí una línea fina de su ancho; al llevar el ratón a esa línea vuelve. Funciona igual en los cuatro bordes. Las islas que están una junto a otra comparten línea y salen juntas. Con esta opción, las ventanas maximizadas usan toda la pantalla; sin ella se reserva sitio arriba o abajo, solo donde haya una isla pegada.
 - **Vistas previas**: miniaturas en vivo de las ventanas de cada aplicación.
 - **Monitor de rendimiento**: mide cada 3 segundos. Se para (muestra «–») si todas las barras están escondidas, la pantalla está apagada o hay algo a pantalla completa en cualquier monitor.
@@ -70,7 +73,7 @@ Las animaciones se quitan si están desactivadas en Windows (Accesibilidad → E
 
 El orden elegido arrastrando se guarda en `BetterTask.orden`, junto al `.exe`; bórralo con la barra cerrada para volver al de Windows. Las aplicaciones cerradas conservan su sitio y las nuevas van al final. Los anclados de la barra original no cambian.
 
-Las aplicaciones ancladas de partida, su orden inicial, la alineación y el tema se toman de Windows; con la barra clásica, también el color de énfasis. Lo elegido en el menú se guarda en `BetterTask.ini`, junto al `.exe`.
+Las aplicaciones ancladas de partida, su orden inicial, la alineación y el tema se toman de Windows; con la barra clásica, también el color de énfasis. Lo elegido se guarda en `BetterTask.ini`, junto al `.exe`.
 
 ## Añadir aplicaciones a la barra
 
@@ -92,7 +95,7 @@ Los abre el icono de ajustes de la barra, en un solo panel con dos pestañas. Wi
 - **Notificaciones**: agrupadas por aplicación, que se pliegan. Se cierra una, un grupo o todas. Pulsar una abre su aplicación, no la conversación o el correo exactos: eso solo lo puede hacer Windows, con **Las de Windows**. Se leen al abrir el panel, con el permiso de Windows (Privacidad → Notificaciones), y no se guardan ni se apuntan en ningún sitio. Sin permiso, el panel lo dice.
 - **El número** se pone al día cuando aparece un aviso en pantalla y al abrir el panel, así que puede quedarse atrás con los avisos silenciosos.
 
-Para volver a los de Windows, desmarca **Configuración rápida propia** en el clic derecho de la barra.
+Para volver a los de Windows, desactiva **Configuración rápida propia** en la configuración.
 
 ## Explorador de archivos (alfa)
 
@@ -105,7 +108,7 @@ Lo abren la carpeta de la barra y Win+E. Va en un proceso aparte: si falla, la b
 - **Arrastrar**: a otra carpeta, al lateral, a la ruta, a una pestaña, a otra ventana o a otro programa. Mueve en la misma unidad y copia entre unidades; Ctrl copia y Mayús mueve. Si te detienes sobre una carpeta, se abre.
 - **Teclas**: Ctrl+T y Ctrl+W pestañas, Ctrl+L ruta, Ctrl+Mayús+N carpeta nueva, F5 actualizar, Alt+flechas moverse, Alt+Intro propiedades y Ctrl+rueda para cambiar de vista.
 
-Para volver al de Windows, desmarca **Explorador de archivos propio** en el clic derecho de la barra. No cambia el explorador predeterminado. También se abre con `BetterTask.exe --archivos [carpeta]`; guarda sus opciones en `BetterTask-archivos.ini`, junto al `.exe`, y sus fallos en `BetterTask-archivos.log`.
+Para volver al de Windows, desactiva **Explorador de archivos propio** en la configuración. No cambia el explorador predeterminado. También se abre con `BetterTask.exe --archivos [carpeta]`; guarda sus opciones en `BetterTask-archivos.ini`, junto al `.exe`, y sus fallos en `BetterTask-archivos.log`.
 
 **Win+E** es de Windows y no se puede quedar otro programa con él, así que la barra cambia lo que abre: mientras está abierta crea en `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` la orden de abrir este explorador, solo para tu usuario. La quita al cerrarse, al fallar (el vigilante) o al desmarcar **Win+E abre el explorador propio** o **Explorador de archivos propio**, y Windows la olvida al cerrar la sesión o apagar el PC, aunque sea de golpe. Si esa orden ya es de otro programa, no la toca. También cambia lo que abre «ventana nueva» en el icono del Explorador de la barra original.
 
@@ -134,7 +137,7 @@ Se abre junto a la isla central, y con la tecla Windows en el monitor donde est�
 
 La lista de aplicaciones y sus iconos se guarda en `BetterTask.aplicaciones` y se pone al día cada vez que se abre el menú; se puede borrar.
 
-La tecla Windows se escucha sin gancho de teclado: Windows avisa después de cada pulsación y solo se mira si es esa tecla y si hubo otra en medio; nada se guarda. En un juego, un vídeo o cualquier programa a pantalla completa abre también el menú propio y saca las islas de esa pantalla, por encima: se puede abrir otro programa o cambiar de ventana. Se esconden al volver al juego, con Esc o al dejar de usarlas, y el juego vuelve a tener el teclado. Acercar el ratón al borde no las saca. Al elegir una ventana ya abierta, la barra mira si Windows la ha puesto delante y, si no, lo intenta de otras formas (con el menú de Windows abierto, lo cierra). Si el juego está siempre encima de todo, la ventana elegida también lo está mientras se usa. Del juego no se lee ni se toca nada. Si el juego no admite atajos mientras está delante, sale el menú de Windows. Para que en los juegos salga siempre el de Windows, desmarca **Menú de inicio propio en juegos**. Con un programa abierto como administrador delante sale el de Windows, porque él no avisa de la tecla. Para volver siempre al de Windows, desmarca **Menú de inicio propio** en el clic derecho de la barra.
+La tecla Windows se escucha sin gancho de teclado: Windows avisa después de cada pulsación y solo se mira si es esa tecla y si hubo otra en medio; nada se guarda. En un juego, un vídeo o cualquier programa a pantalla completa abre también el menú propio y saca las islas de esa pantalla, por encima: se puede abrir otro programa o cambiar de ventana. Se esconden al volver al juego, con Esc o al dejar de usarlas, y el juego vuelve a tener el teclado. Acercar el ratón al borde no las saca. Al elegir una ventana ya abierta, la barra mira si Windows la ha puesto delante y, si no, lo intenta de otras formas (con el menú de Windows abierto, lo cierra). Si el juego está siempre encima de todo, la ventana elegida también lo está mientras se usa. Del juego no se lee ni se toca nada. Si el juego no admite atajos mientras está delante, sale el menú de Windows. Para que en los juegos salga siempre el de Windows, desactiva **También en los juegos**. Con un programa abierto como administrador delante sale el de Windows, porque él no avisa de la tecla. Para volver siempre al de Windows, desactiva **Menú de inicio propio** en la configuración.
 
 ## Iniciar con Windows
 
@@ -185,6 +188,7 @@ El resultado queda en `target\x86_64-pc-windows-gnullvm\release\BetterTask.exe`.
   - `calendar.rs`: fechas y calendario.
   - `quick.rs`, `control.rs`, `notices.rs`: panel de ajustes rápidos; sonido, brillo y lo demás que enseña; notificaciones.
 - `archivos\`: el explorador de archivos, con su propia ventana y su propio proceso.
+- `ajustes\`: la ventana de configuración, también en su propio proceso: qué opciones hay (`rows.rs`) y cómo se ven (`window.rs`). Los cambios se mandan a la barra, que los aplica y los guarda.
 - `sistema\`: el trato con Windows.
   - `taskbar.rs`: ocultar y mostrar la barra original, y espacio reservado.
   - `guard.rs`: el vigilante.

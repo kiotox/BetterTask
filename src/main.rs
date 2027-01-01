@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod ajustes;
 mod archivos;
 mod barra;
 mod comun;
@@ -58,6 +59,7 @@ fn main() {
                 _ => catalog::serve(&args[1..]),
             }
         }
+        Some(ajustes::OPEN) => ajustes::run(),
         Some("--avisos") => notices::serve(&args[1..]),
         Some("--restore") => taskbar::restore(),
         Some("--quit") => quit_running(),

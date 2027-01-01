@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::barra::{app, winlist};
 use crate::comun::util::{class_name, from_wide, reg_string, wide};
 use crate::sistema::{guard, startup};
-use crate::{archivos, archivos::shell};
+use crate::{ajustes, archivos, archivos::shell};
 
 const NAME: &str = "BetterTask";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -168,8 +168,14 @@ fn home() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join(NAME))
 }
 
-fn shortcut() -> Option<PathBuf> {
-    Some(shell::known(&FOLDERID_Programs)?.join("BetterTask.lnk"))
+/// Los accesos del menú de inicio: nombre, argumento y descripción.
+const SHORTCUTS: [(&str, &str, &str); 2] = [
+    ("BetterTask.lnk", "", "Barra de tareas BetterTask"),
+    ("Configuración de BetterTask.lnk", ajustes::OPEN, "Cambia el aspecto y el comportamiento de la barra"),
+];
+
+fn shortcut(name: &str) -> Option<PathBuf> {
+    Some(shell::known(&FOLDERID_Programs)?.join(name))
 }
 
 /// Windows no distingue mayúsculas en las rutas.
@@ -197,8 +203,10 @@ fn put(folder: &Path, at_logon: bool) -> Result<bool, String> {
     }
     register(folder, &exe).map_err(|e| format!("No se ha podido apuntar en Aplicaciones instaladas.\n\n{e}"))?;
     // Sin acceso directo se puede usar igual
-    if let Some(link) = shortcut() {
-        let _ = make_link(&exe, &link);
+    for (name, arg, about) in SHORTCUTS {
+        if let Some(link) = shortcut(name) {
+            let _ = make_link(&exe, arg, about, &link);
+        }
     }
     startup::set_for(&exe, at_logon);
     Ok(was_open)
@@ -258,7 +266,7 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     }
     // Solo si ha quedado vacía
     let _ = std::fs::remove_dir(folder);
-    if let Some(link) = shortcut() {
+    for link in SHORTCUTS.iter().filter_map(|s| shortcut(s.0)) {
         let _ = std::fs::remove_file(link);
     }
     let key = wide(UNINSTALL);
@@ -303,7 +311,7 @@ fn close(folder: &Path, any_bar: bool) -> Result<(), String> {
                 exe.parent().is_some_and(|f| same(f, folder))
                     // El de otra copia, que aún tiene que devolver la barra de Windows. Sin ruta es de otra persona
                     || any_bar && name.eq_ignore_ascii_case(guard::GUARD) && !exe.as_os_str().is_empty()
-                    || bar.as_ref().is_some_and(|b| same(b, &exe)) && !archivos_only(*pid)
+                    || bar.as_ref().is_some_and(|b| same(b, &exe)) && !apart_only(*pid)
             })
             .map(|(pid, _)| pid)
             .collect()
@@ -329,13 +337,14 @@ fn close(folder: &Path, any_bar: bool) -> Result<(), String> {
     }
 }
 
-/// Las ventanas propias que saben cerrarse: el centro de la barra y las del explorador.
+/// Las ventanas propias que saben cerrarse: el centro de la barra y, aparte, las del explorador
+/// y la de configuración.
 fn windows() -> Vec<(HWND, u32, bool)> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
         let class = class_name(hwnd);
-        let files = class == archivos::CLASS_NAME;
-        if files || class == app::CONTROLLER_CLASS.to_string().unwrap_or_default() {
-            (*(found.0 as *mut Vec<(HWND, u32, bool)>)).push((hwnd, owner(hwnd), files));
+        let apart = class == archivos::CLASS_NAME || class == ajustes::CLASS_NAME;
+        if apart || class == app::CONTROLLER_CLASS.to_string().unwrap_or_default() {
+            (*(found.0 as *mut Vec<(HWND, u32, bool)>)).push((hwnd, owner(hwnd), apart));
         }
         BOOL(1)
     }
@@ -346,7 +355,7 @@ fn windows() -> Vec<(HWND, u32, bool)> {
     found
 }
 
-fn archivos_only(pid: u32) -> bool {
+fn apart_only(pid: u32) -> bool {
     windows().iter().any(|w| w.1 == pid && w.2)
 }
 
@@ -400,12 +409,13 @@ fn register(folder: &Path, exe: &Path) -> windows::core::Result<()> {
     Ok(())
 }
 
-fn make_link(exe: &Path, link: &Path) -> windows::core::Result<()> {
+fn make_link(exe: &Path, arg: &str, about: &str, link: &Path) -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let new: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         new.SetPath(&HSTRING::from(exe))?;
-        new.SetDescription(w!("Barra de tareas BetterTask"))?;
+        new.SetArguments(&HSTRING::from(arg))?;
+        new.SetDescription(&HSTRING::from(about))?;
         if let Some(folder) = exe.parent() {
             new.SetWorkingDirectory(&HSTRING::from(folder))?;
         }

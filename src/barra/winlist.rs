@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::sistema::helper;
 use crate::barra::anim::FIRST_APP;
-use crate::archivos;
+use crate::{ajustes, archivos};
 use crate::barra::order;
 use crate::barra::pins::{self, Pins};
 use crate::comun::util::{class_name, from_wide, process_aumid, reg_binary, take_pwstr};
@@ -57,6 +57,11 @@ impl AppKey {
         self.aumid == archivos::ID
     }
 
+    /// Nuestra ventana de configuración.
+    pub fn is_settings(&self) -> bool {
+        self.aumid == ajustes::ID
+    }
+
     pub fn same(&self, other: &AppKey) -> bool {
         if !self.aumid.is_empty() && !other.aumid.is_empty() {
             return self.aumid.eq_ignore_ascii_case(&other.aumid);
@@ -68,9 +73,9 @@ impl AppKey {
         a == b || versioned_copy(&a, &b) || versioned_copy(&b, &a)
     }
 
-    /// Entornos como Java, y nuestro explorador: el icono que vale es el de la ventana, no el del .exe.
+    /// Entornos como Java, y nuestras otras ventanas: el icono que vale es el de la ventana, no el del .exe.
     pub fn is_runtime(&self) -> bool {
-        if self.is_files() {
+        if self.is_files() || self.is_settings() {
             return true;
         }
         let exe = self.exe.to_lowercase();
@@ -247,6 +252,9 @@ fn display_name(key: &AppKey, hwnd: HWND) -> String {
     if key.is_files() {
         return "Archivos".into();
     }
+    if key.is_settings() {
+        return ajustes::TITLE.into();
+    }
     match Path::new(&key.exe).file_stem() {
         Some(stem) if !key.exe.to_lowercase().ends_with("applicationframehost.exe") => {
             stem.to_string_lossy().into_owned()
@@ -358,7 +366,11 @@ unsafe fn window_key(hwnd: HWND) -> AppKey {
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     // La identidad del proceso no se ve desde fuera; la clase de la ventana, sí
-    let aumid = if class_name(hwnd) == archivos::CLASS_NAME { archivos::ID.into() } else { aumid };
+    let aumid = match class_name(hwnd).as_str() {
+        archivos::CLASS_NAME => archivos::ID.into(),
+        ajustes::CLASS_NAME => ajustes::ID.into(),
+        _ => aumid,
+    };
     let exe = exe_of(pid);
     // La carpeta de las de la Tienda cambia con cada versión: lo que vale es su identidad
     let aumid = if aumid.is_empty() && exe.to_lowercase().contains(r"\windowsapps\") {

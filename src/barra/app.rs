@@ -57,11 +57,11 @@ use crate::inicio::power::{self, Power};
 use crate::paneles::quick::{self, Quick, Tab};
 use crate::barra::screens::{self, monitors, Screen};
 use crate::inicio::start::{Act, Start, What, START_CLASS};
-use crate::sistema::startup;
+use crate::ajustes;
 use crate::comun::settings::{accent, centered, Config, Palette, ThemeMode};
 use crate::sistema::taskbar;
 use crate::barra::tray::{self, Click};
-use crate::comun::util::{class_name, from_wide, wide};
+use crate::comun::util::{class_name, from_wide, log, wide};
 use crate::sistema::wine;
 use crate::sistema::winkey;
 use crate::barra::winlist::{self, Link, Model};
@@ -238,6 +238,8 @@ enum Ev {
     Links,
     /// Se han soltado archivos en la barra: están en `DROPPED`.
     Dropped,
+    /// Ha llegado algún cambio desde la ventana de configuración: están en `CHANGES`.
+    Changed,
     /// Lo que se escribe en el menú de inicio, y las teclas que no escriben: cuál, Ctrl y Mayús.
     Char(HWND, u16),
     Key(HWND, u16, bool, bool),
@@ -272,6 +274,7 @@ thread_local! {
     static COVER_PENDING: Cell<bool> = const { Cell::new(false) };
     static RESTART_MSG: Cell<u32> = const { Cell::new(0) };
     static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static CHANGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Dónde está el ratón simulado, en la versión de prueba.
     static FAKE_MOUSE: Cell<POINT> = const { Cell::new(POINT { x: 0, y: 0 }) };
 }
@@ -399,6 +402,13 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
         }
         WM_HOTKEY if wp.0 == ESCAPE_KEY as usize => push(Ev::Escape(HWND::default())),
+        // Contestar 1 es decir a la ventana de configuración que el cambio está cogido
+        WM_COPYDATA => {
+            let Some(line) = ajustes::received(lp) else { return LRESULT(0) };
+            CHANGES.with_borrow_mut(|c| c.push(line));
+            push(Ev::Changed);
+            return LRESULT(1);
+        }
         WM_CLOSE => push(Ev::Quit),
         WM_ENDSESSION if wp.0 != 0 => {
             taskbar::restore();
@@ -3601,6 +3611,11 @@ impl State {
                 }
             }
             Ev::Links => self.take_links(),
+            Ev::Changed => {
+                let mut new = self.config.clone();
+                CHANGES.take().iter().for_each(|line| new.read(line));
+                self.adopt(new)?;
+            }
             Ev::Dropped => {
                 let files = DROPPED.take();
                 self.ask_links(move || LinkNews::Dropped(winlist::describe(files)));
@@ -4110,7 +4125,9 @@ impl State {
         } else {
             HSTRING::from(winlist::target_of(&app.key).as_path())
         };
-        if app.key.is_files() {
+        if app.key.is_settings() {
+            open_settings();
+        } else if app.key.is_files() {
             open_files(&[], "explorer.exe".into());
         } else if self.config.files && app.key.is_explorer() {
             open_files(&[], target);
@@ -4178,6 +4195,65 @@ impl State {
         }
     }
 
+    /// Pasa a esas opciones y rehace solo lo que toca cada una.
+    fn adopt(&mut self, new: Config) -> Result<()> {
+        if new == self.config {
+            return Ok(());
+        }
+        new.save();
+        let old = std::mem::replace(&mut self.config, new);
+        let new = &self.config;
+        let services = (old.tray, old.network, old.speed, old.player) != (new.tray, new.network, new.speed, new.player);
+        let power = old.power != new.power;
+        let rebuild = (&old.screen, old.floating, old.islands, old.small) != (&new.screen, new.floating, new.islands, new.small);
+        let sync = services || power || old.monitor != new.monitor || old.docked != new.docked;
+        let hide = old.autohide != new.autohide;
+        let area = hide || old.docked != new.docked;
+        let start = old.start != new.start;
+        let key = start || old.games != new.games;
+        let files = old.files != new.files;
+        let win_e = files || old.win_e != new.win_e;
+        let quick = old.quick != new.quick;
+
+        if old.theme != new.theme {
+            self.reload_settings();
+        }
+        if start || power {
+            self.close_start(false);
+        }
+        if services {
+            self.apply_services();
+        }
+        if rebuild {
+            self.rebuild()?;
+        } else if sync {
+            self.sync();
+            self.bars.iter_mut().for_each(Bar::mark_all);
+        }
+        if hide {
+            self.watch_front();
+        }
+        if area {
+            self.fix_area();
+            self.update_cover();
+        }
+        if key {
+            self.update_key();
+        }
+        if files {
+            self.model.own_files = self.config.files;
+            self.later(T_RESCAN, 0);
+        }
+        if win_e {
+            self.apply_win_e();
+        }
+        if quick {
+            self.mark_item(QUICK);
+            self.ask_notices();
+        }
+        Ok(())
+    }
+
     fn context_menu(&mut self, hwnd: HWND, hit: Option<u32>) -> Result<()> {
         const NEW: usize = 1;
         const CLOSE: usize = 2;
@@ -4186,36 +4262,8 @@ impl State {
         const QUIT: usize = 5;
         const PIN: usize = 6;
         const ADD: usize = 7;
-        const SCREEN: usize = 40;
-        const THEME: usize = 10;
-        const PREVIEWS: usize = 20;
-        const AUTOHIDE: usize = 21;
-        const FLOATING: usize = 22;
-        const MONITOR: usize = 23;
-        const TRAY_ON: usize = 24;
-        const NETWORK: usize = 25;
-        const SPEED: usize = 26;
-        const PLAYER: usize = 27;
-        const ISLANDS: usize = 28;
-        const STARTUP: usize = 29;
-        const SMALL: usize = 30;
-        const NORMAL: usize = 31;
-        const LOCK: usize = 32;
-        const RESET: usize = 33;
-        const OWN_START: usize = 34;
-        const OWN_FILES: usize = 35;
-        const EDGES: usize = 36;
-        const FREE: usize = 37;
-        const WIN_E: usize = 38;
-        const GAMES: usize = 39;
-        const OWN_QUICK: usize = 84;
-        const POWER_AT: usize = 80;
-        const POWER_PLACES: [(Option<Group>, &str); 4] = [
-            (None, "Menú de inicio"),
-            (Some(Group::Left), "Isla del reproductor y el monitor"),
-            (Some(Group::Apps), "Isla de las aplicaciones"),
-            (Some(Group::Status), "Isla del reloj"),
-        ];
+        const RESET: usize = 8;
+        const SETTINGS: usize = 9;
         const WINDOW: usize = 100;
 
         let app = hit.and_then(|id| self.model.get(id));
@@ -4224,7 +4272,6 @@ impl State {
         let can_pin = app.is_some_and(|a| {
             (!a.key.is_runtime() || a.key.is_files()) && !(a.key.aumid.is_empty() && a.key.exe.is_empty())
         });
-        let screens = if app.is_none() { monitors() } else { Vec::new() };
         let windows: Vec<HWND> = app.map(|a| a.windows.clone()).unwrap_or_default();
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return Ok(()) };
@@ -4259,72 +4306,12 @@ impl State {
             } else {
                 add(menu, ADD, "Añadir aplicación o acceso directo…", false);
                 line(menu);
-                let wanted = &self.config.screen;
-                if let (true, Ok(list)) = (screens.len() > 1 || !wanted.is_empty(), CreatePopupMenu()) {
-                    add(list, SCREEN, "Todas las pantallas", wanted.is_empty());
-                    for (i, (screen, name)) in screens.iter().zip(screens::names(&screens)).enumerate().take(30) {
-                        add(list, SCREEN + 1 + i, &name.replace('&', "&&"), screen.key.eq_ignore_ascii_case(wanted));
-                    }
-                    if !wanted.is_empty() && !screens.iter().any(|s| s.key.eq_ignore_ascii_case(wanted)) {
-                        let _ = AppendMenuW(list, MF_STRING | MF_GRAYED | MF_CHECKED, 0, w!("La elegida está desconectada"));
-                    }
-                    let _ = AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Pantallas"));
-                }
-                if let Ok(themes) = CreatePopupMenu() {
-                    add(themes, THEME, "Como Windows", self.config.theme == ThemeMode::Auto);
-                    add(themes, THEME + 1, "Claro", self.config.theme == ThemeMode::Light);
-                    add(themes, THEME + 2, "Oscuro", self.config.theme == ThemeMode::Dark);
-                    let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Tema"));
-                }
-                if let Ok(sizes) = CreatePopupMenu() {
-                    add(sizes, SMALL, "Pequeña", self.config.small);
-                    add(sizes, NORMAL, "Normal", !self.config.small);
-                    let _ = AppendMenuW(menu, MF_POPUP, sizes.0 as usize, w!("Tamaño"));
-                }
-                add(menu, FLOATING, "Barra flotante", self.config.floating);
-                add(menu, ISLANDS, "Islas", self.config.floating && self.config.islands);
-                if let Ok(list) = CreatePopupMenu() {
-                    let whole = !(self.config.floating && self.config.islands);
-                    for (i, (group, name)) in POWER_PLACES.iter().enumerate() {
-                        if whole && i > 0 {
-                            continue;
-                        }
-                        add(list, POWER_AT + i, name, self.config.power == *group);
-                    }
-                    if whole {
-                        // Sin islas solo hay un sitio más
-                        add(list, POWER_AT + 3, "Barra", self.config.power.is_some());
-                    }
-                    let _ = AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Botón de encendido"));
-                }
+                add(menu, SETTINGS, "Configuración de BetterTask…", false);
                 if self.config.floating {
-                    if let Ok(list) = CreatePopupMenu() {
-                        add(list, EDGES, "Ancladas a los bordes", self.config.docked);
-                        add(list, FREE, "Libres", !self.config.docked);
-                        let _ = AppendMenuW(menu, MF_POPUP, list.0 as usize, w!("Posición de las islas"));
-                    }
-                    add(menu, LOCK, "Bloquear posición", self.config.locked);
                     let moved = self.bars.iter().find(|b| b.hwnd == hwnd).is_some_and(|b| self.places.iter().any(|p| *p.monitor == *b.key));
                     let flags = if moved { MF_STRING } else { MF_STRING | MF_GRAYED };
                     let _ = AppendMenuW(menu, flags, RESET, w!("Restablecer posición"));
                 }
-                add(menu, AUTOHIDE, "Ocultar cuando una ventana la tape", self.config.autohide);
-                add(menu, PREVIEWS, "Vistas previas", self.config.previews);
-                add(menu, MONITOR, "Monitor de rendimiento", self.config.monitor);
-                add(menu, TRAY_ON, "Aplicaciones en segundo plano", self.config.tray);
-                add(menu, PLAYER, "Reproductor", self.config.player);
-                add(menu, NETWORK, "Red", self.config.network);
-                add(menu, SPEED, "Velocidad de la red", self.config.network && self.config.speed);
-                add(menu, OWN_START, "Menú de inicio propio", self.config.start);
-                if self.config.start {
-                    add(menu, GAMES, "Menú de inicio propio en juegos", self.config.games);
-                }
-                add(menu, OWN_QUICK, "Configuración rápida propia", self.config.quick);
-                add(menu, OWN_FILES, "Explorador de archivos propio", self.config.files);
-                if self.config.files {
-                    add(menu, WIN_E, "Win+E abre el explorador propio", self.config.win_e);
-                }
-                add(menu, STARTUP, "Iniciar con Windows", startup::enabled());
                 line(menu);
                 add(menu, TASKMGR, "Administrador de tareas", false);
                 add(menu, PEEK, "Ver la barra original 15 segundos", false);
@@ -4371,127 +4358,15 @@ impl State {
                 }
             }
             ADD => self.choose_app(),
-            SCREEN..=70 => {
-                let key = if chosen == SCREEN { Some(String::new()) } else { screens.get(chosen - SCREEN - 1).map(|s| s.key.clone()) };
-                if let Some(key) = key.filter(|k| *k != self.config.screen) {
-                    self.config.screen = key;
-                    self.config.save();
-                    self.rebuild()?;
-                }
-            }
+            SETTINGS => open_settings(),
+            RESET => self.reset_places(hwnd),
             TASKMGR => shell_open(&HSTRING::from("taskmgr.exe")),
             PEEK => self.set_peek(true),
             QUIT => self.quit = true,
-            THEME..=12 => {
-                self.config.theme = [ThemeMode::Auto, ThemeMode::Light, ThemeMode::Dark][chosen - THEME];
-                self.config.save();
-                self.reload_settings();
-            }
-            PREVIEWS => {
-                self.config.previews = !self.config.previews;
-                self.config.save();
-            }
-            AUTOHIDE => {
-                self.config.autohide = !self.config.autohide;
-                self.config.save();
-                self.watch_front();
-                self.update_cover();
-                self.fix_area();
-            }
-            FLOATING => {
-                self.config.floating = !self.config.floating;
-                self.config.save();
-                self.rebuild()?;
-            }
-            LOCK => {
-                self.config.locked = !self.config.locked;
-                self.config.save();
-            }
-            RESET => self.reset_places(hwnd),
-            EDGES | FREE => {
-                self.config.docked = chosen == EDGES;
-                self.config.save();
-                self.sync();
-                self.fix_area();
-                self.update_cover();
-            }
-            POWER_AT..=83 => {
-                self.config.power = POWER_PLACES[chosen - POWER_AT].0;
-                self.config.save();
-                self.close_start(false);
-                self.sync();
-                self.bars.iter_mut().for_each(Bar::mark_all);
-            }
-            GAMES => {
-                self.config.games = !self.config.games;
-                self.config.save();
-                self.update_key();
-            }
-            WIN_E => {
-                self.config.win_e = !self.config.win_e;
-                self.config.save();
-                self.apply_win_e();
-            }
-            OWN_START => {
-                self.config.start = !self.config.start;
-                self.config.save();
-                self.close_start(false);
-                self.update_key();
-            }
-            OWN_QUICK => {
-                self.config.quick = !self.config.quick;
-                self.config.save();
-                self.mark_item(QUICK);
-                self.ask_notices();
-            }
-            OWN_FILES => {
-                self.config.files = !self.config.files;
-                self.config.save();
-                self.model.own_files = self.config.files;
-                self.apply_win_e();
-                self.later(T_RESCAN, 0);
-            }
-            STARTUP => startup::set(!startup::enabled()),
-            ISLANDS => {
-                // Solo la flotante puede ir separada: pedirlo activa las dos cosas
-                self.config.islands = !(self.config.floating && self.config.islands);
-                self.config.floating = true;
-                self.config.save();
-                self.rebuild()?;
-            }
-            SMALL | NORMAL => {
-                let small = chosen == SMALL;
-                if small != self.config.small {
-                    self.config.small = small;
-                    self.config.save();
-                    self.rebuild()?;
-                }
-            }
-            MONITOR => {
-                self.config.monitor = !self.config.monitor;
-                self.config.save();
-                self.sync();
-            }
             n if n >= WINDOW => {
                 if let Some(w) = windows.get(n - WINDOW) {
                     activate(*w);
                 }
-            }
-            TRAY_ON | NETWORK | SPEED | PLAYER => {
-                match chosen {
-                    TRAY_ON => self.config.tray = !self.config.tray,
-                    PLAYER => self.config.player = !self.config.player,
-                    NETWORK => self.config.network = !self.config.network,
-                    // Pedir la velocidad sin tener el icono activa los dos
-                    _ => {
-                        self.config.speed = !(self.config.network && self.config.speed);
-                        self.config.network = true;
-                    }
-                }
-                self.config.save();
-                self.apply_services();
-                self.sync();
-                self.bars.iter_mut().for_each(Bar::mark_all);
             }
             _ => {}
         }
@@ -4838,6 +4713,17 @@ fn open_files(args: &[&str], instead: HSTRING) {
     });
 }
 
+/// La ventana de configuración, en otro proceso. Si ya está abierta, él mismo la trae delante.
+fn open_settings() {
+    make_way();
+    match std::env::current_exe().and_then(|exe| Command::new(exe).arg(ajustes::OPEN).spawn()) {
+        Ok(child) => unsafe {
+            let _ = AllowSetForegroundWindow(child.id());
+        },
+        Err(e) => log(&format!("no se ha podido abrir la configuración: {e}")),
+    }
+}
+
 fn shell_open(target: &HSTRING) {
     shell_run(w!("open"), target, &HSTRING::new());
 }
@@ -4919,7 +4805,7 @@ pub unsafe fn use_modern_controls() {
 
 /// Menús claros u oscuros. Windows no lo ofrece de forma pública: son las
 /// funciones 135 y 136 de uxtheme, y si faltan el menú sale claro sin más.
-fn style_menus(light: bool) {
+pub fn style_menus(light: bool) {
     unsafe {
         let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else { return };
         if let Some(set_mode) = GetProcAddress(uxtheme, PCSTR(135 as *const u8)) {

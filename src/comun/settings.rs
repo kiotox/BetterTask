@@ -15,7 +15,7 @@ pub enum ThemeMode {
     Dark,
 }
 
-/// Lo que se elige en el menú de la barra.
+/// Lo que se elige en la configuración.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub theme: ThemeMode,
@@ -57,16 +57,9 @@ pub struct Config {
     pub tiles: String,
 }
 
-impl Config {
-    pub fn load() -> Self {
-        let text = beside_exe(FILE)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-        Self::parse(&text)
-    }
-
-    fn parse(text: &str) -> Self {
-        let mut c = Self {
+impl Default for Config {
+    fn default() -> Self {
+        Self {
             theme: ThemeMode::Auto,
             previews: true,
             autohide: true,
@@ -90,7 +83,27 @@ impl Config {
             games: true,
             quick: true,
             tiles: String::new(),
-        };
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let text = beside_exe(FILE)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut c = Self::default();
+        c.read(text);
+        c
+    }
+
+    /// Cambia solo las opciones que nombra `text`, escritas como en el .ini.
+    pub fn read(&mut self, text: &str) {
+        let c = self;
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let (value, on) = (value.trim(), value.trim() != "no");
             match key.trim() {
@@ -128,7 +141,13 @@ impl Config {
                 _ => {}
             }
         }
-        c
+    }
+
+    /// Una opción tal como se escribe en el .ini; vacía si no existe.
+    pub fn value(&self, key: &str) -> String {
+        let text = self.text();
+        let found = text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| *k == key);
+        found.map(|(_, v)| v.to_string()).unwrap_or_default()
     }
 
     fn text(&self) -> String {
@@ -261,6 +280,14 @@ mod tests {
             assert_eq!(Config::parse(&c.text()).power, Some(group));
         }
         assert_eq!(Config::parse("encendido=entera\nencendido=nada").power, None);
+    }
+
+    #[test]
+    fn one_option_changes_without_touching_the_rest() {
+        let mut c = Config::parse("tema=claro\nislas=no\n");
+        c.read("red=no");
+        assert_eq!(c, Config { network: false, ..Config::parse("tema=claro\nislas=no\n") });
+        assert_eq!((c.value("red").as_str(), c.value("islas").as_str(), c.value("nada").as_str()), ("no", "no", ""));
     }
 
     #[test]
