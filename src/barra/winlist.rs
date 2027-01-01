@@ -171,15 +171,28 @@ impl Model {
 
     /// Vuelve a leer las ventanas abiertas. Conserva el orden de los botones.
     pub fn rescan(&mut self) {
-        let windows = open_windows();
+        self.regroup(open_windows());
+    }
+
+    fn regroup(&mut self, windows: Vec<HWND>) {
         self.keys.retain(|h, _| windows.iter().any(|w| w.0 as isize == *h));
+        // Sin programa ni identidad (Windows no deja leer el proceso, como el del aviso de
+        // administrador) una ventana no se parece ni a sí misma: vuelve al icono que ya tenía, o el
+        // número cambiaría en cada repaso y el clic que lo busca no lo encontraría.
+        let before: Vec<(isize, u32)> = self
+            .apps
+            .iter()
+            .filter(|a| a.key.aumid.is_empty() && a.key.exe.is_empty())
+            .flat_map(|a| a.windows.iter().map(move |h| (h.0 as isize, a.id)))
+            .collect();
         for app in &mut self.apps {
             app.windows.clear();
         }
         for hwnd in windows {
             let key = self.keys.entry(hwnd.0 as isize).or_insert_with(|| unsafe { window_key(hwnd) }).clone();
             let key = if self.own_files && key.is_files() { AppKey::explorer() } else { key };
-            match self.apps.iter_mut().find(|a| a.key.same(&key)) {
+            let was = before.iter().find(|(h, _)| *h == hwnd.0 as isize).map(|(_, id)| *id);
+            match self.apps.iter_mut().find(|a| a.key.same(&key) || Some(a.id) == was) {
                 Some(app) => app.windows.push(hwnd),
                 None => {
                     let name = display_name(&key, hwnd);
@@ -635,6 +648,25 @@ pub fn own_icon(hwnd: HWND) -> Option<HICON> {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn a_window_of_an_unreadable_process_keeps_its_icon() {
+        // Así sale el aviso de administrador en espera: Windows no deja leer su programa
+        let mut model = Model { next_id: FIRST_APP, ..Default::default() };
+        let (waiting, other) = (HWND(0x51 as _), HWND(0x52 as _));
+        for h in [waiting, other] {
+            model.keys.insert(h.0 as isize, AppKey { aumid: String::new(), exe: String::new() });
+        }
+        model.regroup(vec![waiting, other]);
+        let id = |m: &Model, h: HWND| m.apps.iter().find(|a| a.windows.contains(&h)).map(|a| a.id);
+        let (first, second) = (id(&model, waiting), id(&model, other));
+        assert!(first.is_some() && first != second, "cada una en su icono");
+        model.regroup(vec![waiting, other]);
+        model.regroup(vec![waiting, other]);
+        assert_eq!(id(&model, waiting), first, "el clic busca el icono por su número");
+        assert_eq!(id(&model, other), second);
+    }
+
 
     #[test]
     fn touching_edges_do_not_count_as_overlap() {
