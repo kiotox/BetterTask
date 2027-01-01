@@ -19,3 +19,19 @@ medidas.txt
 # Instrucciones locales de los agentes: no se suben
 /AGENTS.md
 /CLAUDE.md
+
+# Datos privados y resultados locales
+/.claude/
+/.codex/
+/.claude.json
+/.mcp.json
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.pfx
+*.p12
+*.kdbx
+/sal/
