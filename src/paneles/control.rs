@@ -24,6 +24,8 @@ pub enum Cmd {
     Mute(bool),
     /// Salida por la que suena todo.
     Output(String),
+    /// Micrófono que se usa.
+    Input(String),
     App(String, f32),
     AppMute(String, bool),
     Mic(bool),
@@ -33,7 +35,7 @@ pub enum Cmd {
     Quit,
 }
 
-/// Salida de audio.
+/// Salida de audio, o micrófono.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Output {
     pub id: String,
@@ -56,6 +58,7 @@ pub struct Audio {
     /// De 0 a 1, y si está en silencio. `None` si no hay por dónde sonar.
     pub volume: Option<(f32, bool)>,
     pub outputs: Vec<Output>,
+    pub inputs: Vec<Output>,
     pub apps: Vec<Voice>,
     /// Si el micrófono está en silencio. `None` si no hay micrófono.
     pub mic: Option<bool>,
@@ -438,14 +441,15 @@ mod real {
             }
             (self.publish)(News::Audio(Audio {
                 volume: self.out.as_ref().and_then(Knob::level),
-                outputs: self.outputs(now.as_deref()).unwrap_or_default(),
+                outputs: self.list(eRender, now.as_deref()).unwrap_or_default(),
+                inputs: self.list(eCapture, mic_now.as_deref()).unwrap_or_default(),
                 apps: self.mixer.iter().flat_map(|m| &m.voices).map(|v| v.0.clone()).collect(),
                 mic: self.mic.as_ref().and_then(Knob::level).map(|l| l.1),
             }));
         }
 
-        unsafe fn outputs(&self, current: Option<&str>) -> Result<Vec<Output>> {
-            let list = self.devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        unsafe fn list(&self, flow: EDataFlow, current: Option<&str>) -> Result<Vec<Output>> {
+            let list = self.devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
             let mut found = Vec::new();
             for i in 0..list.GetCount()? {
                 let device = list.Item(i)?;
@@ -461,8 +465,9 @@ mod real {
             Ok(found)
         }
 
-        unsafe fn choose(&mut self, id: &str) {
-            let default = |role| self.devices.GetDefaultAudioEndpoint(eRender, role).and_then(|d| d.GetId()).map(|p| take_pwstr(p)).unwrap_or_default();
+        /// Lo hace aparato de siempre, para `flow`. Lo que va por otro para las llamadas sigue igual.
+        unsafe fn choose(&mut self, flow: EDataFlow, id: &str) {
+            let default = |role| self.devices.GetDefaultAudioEndpoint(flow, role).and_then(|d| d.GetId()).map(|p| take_pwstr(p)).unwrap_or_default();
             let (now, calls) = (default(eConsole), default(eCommunications));
             if let Ok(policy) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                 let to = HSTRING::from(id);
@@ -509,7 +514,8 @@ mod real {
                         let _ = c.SetMute(on, &OURS);
                     })
                 }),
-                Cmd::Output(id) => self.choose(&id),
+                Cmd::Output(id) => self.choose(eRender, &id),
+                Cmd::Input(id) => self.choose(eCapture, &id),
                 Cmd::Power(mode) => (self.publish)(News::Power(power_name(mode))),
                 Cmd::Project(how) => {
                     // Lo mismo que hace Windows con Win+P, sin abrir su panel
@@ -673,6 +679,7 @@ mod real {
                 app(r"C:\Windows\System32\notepad.exe", "Navegador inventado", 0.35, true),
                 app("", "Sonidos del sistema", 1.0, false),
             ],
+            inputs: vec![out("m", "Micrófono (Audio de ejemplo)", true), out("n", "Micrófono de los auriculares", false)],
             mic: Some(false),
         }
     }
@@ -706,6 +713,11 @@ mod real {
                             continue;
                         }
                         now.outputs.iter_mut().for_each(|o| o.current = o.id == id);
+                        publish(News::Audio(now.clone()));
+                    }
+                    Cmd::Input(id) => {
+                        note(&format!("micrófono {id}"));
+                        now.inputs.iter_mut().for_each(|o| o.current = o.id == id);
                         publish(News::Audio(now.clone()));
                     }
                     Cmd::App(key, v) => note(&format!("volumen de {key} {:.0}", v * 100.0)),

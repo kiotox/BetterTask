@@ -28,7 +28,7 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Clic central | Abre otra ventana |
 | Clic derecho en una aplicación | Lista de ventanas, abrir otra, cerrar, anclarla a la barra o quitarla |
 | Soltar un programa o un acceso directo en la isla de aplicaciones | Lo añade a la barra |
-| Ratón sobre una aplicación abierta | Vista previa de sus ventanas; clic en una para ir a ella, y en la X de arriba a la derecha para cerrarla |
+| Ratón sobre una aplicación abierta | Vista previa de sus ventanas, con el nombre de la aplicación arriba; clic en una para ir a ella, y en la X de arriba a la derecha para cerrarla |
 | Arrastrar una aplicación | La cambia de sitio, en los dos monitores. Esc o soltar lejos de la barra lo cancela |
 | Arrastrar una isla por cualquier parte que no sea una aplicación (Inicio, reproductor, monitor, reloj, bordes) | La lleva a cualquier punto de su pantalla o, con «En los bordes», al borde más cercano. Alt suelta el imán y Esc la devuelve a su sitio |
 | Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio. En Windows 11 26H2, Win+E abre el de Windows |
@@ -39,8 +39,8 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Clic en el icono sobre la carátula | Trae al frente la aplicación que suena |
 | Rueda sobre el reproductor | Volumen de esa aplicación, no el general |
 | Clic en CPU / GPU / RAM | Historial de los últimos 3 minutos; otro clic lo cierra |
-| Clic en la flecha ˄ | Aplicaciones en segundo plano; dentro, cada icono recibe los clics como en la barra original. El de Seguridad de Windows abre su aplicación; el de sonido, el volumen de cada programa, y se puede arrastrar a cualquier isla; el del micrófono, su página de Configuración. Se cierra con Esc, al pulsar fuera o al apartar el ratón. Los iconos se ordenan arrastrándolos |
-| Clic en el icono de sonido, si está en una isla | Volumen de cada programa; la rueda cambia el general. Se arrastra a otra isla o, para quitarlo, de vuelta al desplegable. Esc o soltarlo lejos lo deja donde estaba |
+| Clic en la flecha ˄ | Aplicaciones en segundo plano; dentro, cada icono recibe los clics como en la barra original. El de Seguridad de Windows abre su aplicación; el de sonido, un panel solo de sonido (volumen, altavoces y volumen de cada programa), y se puede arrastrar a cualquier isla; el del micrófono, un panel para silenciarlo y elegir qué micrófono se usa. Los dos funcionan aunque la configuración rápida sea la de Windows. Se cierra con Esc, al pulsar fuera o al apartar el ratón. Los iconos se ordenan arrastrándolos |
+| Clic en el icono de sonido, si está en una isla | Panel de sonido: volumen, altavoces y volumen de cada programa; la rueda cambia el general. Se arrastra a otra isla o, para quitarlo, de vuelta al desplegable. Esc o soltarlo lejos lo deja donde estaba |
 | Clic en el icono de red | Configuración → Red e Internet |
 | Clic derecho en un hueco | Añadir aplicación o acceso directo, configuración, restablecer la posición, Administrador de tareas, ver la original 15 s, salir |
 | Ajustes / rueda encima | Panel de ajustes rápidos y notificaciones / volumen. El número es cuántas notificaciones hay |

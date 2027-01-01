@@ -54,7 +54,7 @@ use crate::barra::perf::{self, Perf};
 use crate::barra::pins;
 use crate::barra::places::{self, Group, Place, Saved, Side, SIDES};
 use crate::inicio::power::{self, Power};
-use crate::paneles::quick::{self, Quick, Tab};
+use crate::paneles::quick::{self, Only, Quick, Tab};
 use crate::barra::screens::{self, monitors, Screen};
 use crate::barra::sound;
 use crate::inicio::start::{Act, Start, What, START_CLASS};
@@ -3253,12 +3253,11 @@ impl State {
         Ok(())
     }
 
-    /// Abre el panel de ajustes rápidos por una de sus pestañas, sobre el botón `from`; con
-    /// `mixer`, con el volumen de cada programa desplegado.
-    fn open_quick(&mut self, hwnd: HWND, from: u32, tab: Tab, mixer: bool) -> Result<()> {
+    /// Abre el panel de ajustes rápidos por una de sus pestañas, sobre el botón `from`; o solo lo
+    /// del sonido o del micrófono, según `only`.
+    fn open_quick(&mut self, hwnd: HWND, from: u32, tab: Tab, only: Only) -> Result<()> {
         self.quick_from = from;
-        self.quick.open(CONTROLLER.get(), WM_QUICK, tab);
-        self.quick.mixer = mixer;
+        self.quick.open(CONTROLLER.get(), WM_QUICK, tab, only);
         self.quick.light_theme = ThemeMode::Auto.is_light();
         self.quick.net = self.net.describe();
         self.turned = 0;
@@ -3271,9 +3270,9 @@ impl State {
         let bar = self.card.bar;
         self.close_card();
         match system {
-            tray::System::Sound if self.config.quick => return self.open_quick(bar, QUICK, Tab::Settings, true),
-            tray::System::Sound => shell_open(&"ms-settings:apps-volume".into()),
-            tray::System::Microphone => shell_open(&quick::MICROPHONE.into()),
+            // Son paneles propios aunque la configuración rápida sea la de Windows
+            tray::System::Sound => return self.open_quick(bar, QUICK, Tab::Settings, Only::Sound),
+            tray::System::Microphone => return self.open_quick(bar, QUICK, Tab::Settings, Only::Mic),
             tray::System::Security => shell_open(&tray::SECURITY.into()),
         }
         Ok(())
@@ -3452,7 +3451,7 @@ impl State {
         match zone {
             calendar::BELL => {
                 if self.config.quick {
-                    return self.open_quick(self.card.bar, QUICK, Tab::Notices, false);
+                    return self.open_quick(self.card.bar, QUICK, Tab::Notices, Only::All);
                 }
                 self.close_card();
                 self.give_focus_back();
@@ -3962,11 +3961,12 @@ impl State {
                         (CLOCK, Button::Left) if open != Some(Kind::Calendar) => self.open_focused(h, Kind::Calendar)?,
                         (POWER, Button::Left) if open != Some(Kind::Power) => self.open_focused(h, Kind::Power)?,
                         (QUICK | SOUND, Button::Left)
-                            if self.config.quick && (open != Some(Kind::Quick) || self.quick_from != id) =>
+                            if (self.config.quick || id == SOUND) && (open != Some(Kind::Quick) || self.quick_from != id) =>
                         {
-                            self.open_quick(h, id, Tab::Settings, id == SOUND)?
+                            let only = if id == SOUND { Only::Sound } else { Only::All };
+                            self.open_quick(h, id, Tab::Settings, only)?
                         }
-                        (QUICK | SOUND, Button::Left) if self.config.quick => self.give_focus_back(),
+                        (QUICK | SOUND, Button::Left) if self.config.quick || id == SOUND => self.give_focus_back(),
                         (TRAY | CLOCK | POWER, Button::Left) => self.give_focus_back(),
                         (START, Button::Left) if self.config.start => return self.toggle_start(Some(h)),
                         _ => {}
@@ -4288,7 +4288,6 @@ impl State {
         match (id, button) {
             (START, Button::Left) => tap(&[VK_LWIN]),
             (QUICK, Button::Left) if !self.config.quick => tap(&[VK_LWIN, VK_A]),
-            (SOUND, Button::Left) if !self.config.quick => shell_open(&"ms-settings:apps-volume".into()),
             (NET, Button::Left) => shell_open(&HSTRING::from("ms-settings:network-status")),
             (START | QUICK | CLOCK | PERF | TRAY | NET | MEDIA | POWER | SOUND, _) => {}
             (_, Button::Middle) => self.launch(id),

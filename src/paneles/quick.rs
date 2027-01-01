@@ -41,6 +41,16 @@ pub enum Tab {
     Notices,
 }
 
+/// Qué enseña el panel: todo, o solo lo del icono de sonido o el de micrófono.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Only {
+    All,
+    /// Volumen, altavoces y el volumen de cada programa.
+    Sound,
+    /// Silencio y micrófono que se usa.
+    Mic,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tile {
     Cast,
@@ -84,6 +94,9 @@ pub enum Id {
     Volume,
     Outputs,
     Output(usize),
+    /// Silenciar el micrófono, en el panel del micrófono.
+    MicMute,
+    Input(usize),
     Mixer,
     AppMute(usize),
     App(usize),
@@ -102,10 +115,19 @@ pub enum Id {
     Notice(u32),
     NoticeClose(u32),
     CloseAll,
+    /// Lo demás del sonido o del micrófono, en Configuración de Windows.
+    More,
     Quiet,
     Native,
     Allow,
     Text(&'static str),
+    /// Título del panel cuando no tiene pestañas.
+    Heading(&'static str),
+}
+
+/// Lo que solo se lee: no se señala ni se recorre con el teclado.
+fn read_only(id: Id) -> bool {
+    matches!(id, Id::Text(_) | Id::Heading(_))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -140,6 +162,7 @@ type Lines = Vec<String>;
 
 pub struct Quick {
     pub tab: Tab,
+    pub only: Only,
     mark: Tween,
     control: Option<Control>,
     audio: Audio,
@@ -174,6 +197,7 @@ impl Quick {
     pub fn new(order: &str) -> Self {
         Self {
             tab: Tab::Settings,
+            only: Only::All,
             mark: Tween::at(0.0),
             control: None,
             audio: Audio::default(),
@@ -202,15 +226,21 @@ impl Quick {
     }
 
     /// Lo último que se supo del sonido y las pantallas vale hasta que contesten otra vez.
-    pub fn open(&mut self, hwnd: HWND, msg: u32, tab: Tab) {
-        self.tab = tab;
-        self.mark = Tween::at(self.goal());
-        (self.editing, self.outputs, self.mixer, self.scroll, self.drag, self.hover) = (false, false, false, 0.0, None, None);
-        self.choosing = false;
-        self.at.clear();
+    pub fn open(&mut self, hwnd: HWND, msg: u32, tab: Tab, only: Only) {
+        self.reset(tab, only);
         if self.control.is_none() {
             self.control = Some(Control::start(hwnd, msg));
         }
+    }
+
+    /// Con `Only::Sound` los altavoces y los programas salen ya desplegados.
+    fn reset(&mut self, tab: Tab, only: Only) {
+        (self.tab, self.only) = (if only == Only::All { tab } else { Tab::Settings }, only);
+        self.mark = Tween::at(self.goal());
+        let sound = only == Only::Sound;
+        (self.editing, self.outputs, self.mixer, self.scroll, self.drag, self.hover) = (false, sound, sound, 0.0, None, None);
+        self.choosing = false;
+        self.at.clear();
     }
 
     pub fn is_open(&self) -> bool {
@@ -357,8 +387,14 @@ impl Quick {
     fn layout(&self) -> (Vec<Zone>, f32) {
         let mut out = Vec::new();
         let half = INNER / 2.0;
-        for (i, tab) in [Tab::Settings, Tab::Notices].into_iter().enumerate() {
-            out.push(Zone { id: Id::Tab(tab), area: [EDGE + half * i as f32, 12.0, half, 30.0], body: false });
+        match self.only {
+            Only::All => {
+                for (i, tab) in [Tab::Settings, Tab::Notices].into_iter().enumerate() {
+                    out.push(Zone { id: Id::Tab(tab), area: [EDGE + half * i as f32, 12.0, half, 30.0], body: false });
+                }
+            }
+            Only::Sound => out.push(Zone { id: Id::Heading("Sonido"), area: [EDGE, 12.0, INNER, 30.0], body: false }),
+            Only::Mic => out.push(Zone { id: Id::Heading("Micrófono"), area: [EDGE, 12.0, INNER, 30.0], body: false }),
         }
         let mut y = 0.0;
         if self.tab == Tab::Settings {
@@ -375,6 +411,7 @@ impl Quick {
             }
         };
         match self.tab {
+            _ if self.only != Only::All => row(&[Id::More]),
             Tab::Settings => row(&[Id::Edit, Id::Settings]),
             Tab::Notices if self.listed().is_empty() => row(&[Id::Quiet, Id::Native]),
             Tab::Notices => row(&[Id::CloseAll, Id::Quiet, Id::Native]),
@@ -388,6 +425,9 @@ impl Quick {
             add(Id::Text("Arrastra para ordenar; pulsa para esconder o enseñar"), [EDGE, *y, INNER, 24.0]);
             *y += 28.0;
         } else {
+            if self.only == Only::Mic {
+                return self.microphones(out, y);
+            }
             if self.audio.volume.is_some() {
                 add(Id::Mute, [EDGE, *y, 34.0, 34.0]);
                 add(Id::Volume, [EDGE + 38.0, *y, INNER - 38.0 - 40.0, 34.0]);
@@ -409,6 +449,13 @@ impl Quick {
                     add(Id::App(i), [EDGE + 154.0, *y, INNER - 154.0 - 40.0, 32.0]);
                     *y += 32.0;
                 }
+            }
+            if self.only == Only::Sound {
+                if *y == 0.0 {
+                    add(Id::Text("No hay por dónde sonar"), [EDGE, 0.0, INNER, 24.0]);
+                    *y = 28.0;
+                }
+                return;
             }
             for i in 0..self.lights.len() {
                 add(Id::Light(i), [EDGE + 38.0, *y + 14.0, INNER - 38.0 - 40.0, 26.0]);
@@ -438,6 +485,24 @@ impl Quick {
             add(Id::Cast, [EDGE + 10.0, *y, INNER - 10.0, 30.0]);
             *y += 36.0;
         }
+    }
+
+    /// El panel del icono de micrófono: silenciarlo y elegir cuál se usa.
+    fn microphones(&self, out: &mut Vec<Zone>, y: &mut f32) {
+        let mut add = |id: Id, area: [f32; 4]| out.push(Zone { id, area, body: true });
+        if self.audio.mic.is_some() {
+            add(Id::MicMute, [EDGE, *y, INNER, 34.0]);
+            *y += 38.0;
+        }
+        if self.audio.inputs.is_empty() {
+            add(Id::Text("No hay ningún micrófono conectado"), [EDGE, *y, INNER, 24.0]);
+            *y += 28.0;
+        }
+        for i in 0..self.audio.inputs.len() {
+            add(Id::Input(i), [EDGE, *y, INNER, 30.0]);
+            *y += 30.0;
+        }
+        *y += 6.0;
     }
 
     fn notifications(&self, out: &mut Vec<Zone>, y: &mut f32) {
@@ -505,7 +570,7 @@ impl Quick {
         let over = |z: &&Zone| {
             let [l, t, w, h] = z.area;
             let y = if z.body { y - TOP + self.scroll } else { y };
-            (!z.body || inside) && x >= l && x < l + w && y >= t && y < t + h && !matches!(z.id, Id::Text(_))
+            (!z.body || inside) && x >= l && x < l + w && y >= t && y < t + h && !read_only(z.id)
         };
         // El aspa va encima de su notificación
         zones.iter().rev().find(over).map(|z| z.id)
@@ -682,13 +747,20 @@ impl Quick {
                 if !output.current {
                     self.send(Cmd::Output(output.id.clone()));
                 }
-                self.outputs = false;
+                self.outputs = self.only == Only::Sound;
             }
+            Id::Input(i) => {
+                let input = self.audio.inputs.get(i)?;
+                if !input.current {
+                    self.send(Cmd::Input(input.id.clone()));
+                }
+            }
+            Id::More => return Some(Act::Page(if self.only == Only::Mic { MICROPHONE } else { "ms-settings:sound" })),
             Id::Tile(tile) if self.editing => {
                 self.toggle_tile(tile);
                 return Some(Act::Save);
             }
-            Id::Tile(Tile::Mic) => {
+            Id::Tile(Tile::Mic) | Id::MicMute => {
                 let muted = !self.audio.mic?;
                 self.audio.mic = Some(muted);
                 self.send(Cmd::Mic(muted));
@@ -733,7 +805,7 @@ impl Quick {
                 let aumid = self.listed().iter().find(|n| n.0.id == id)?.0.aumid.clone();
                 return (!aumid.is_empty()).then_some(Act::App(aumid));
             }
-            Id::Volume | Id::App(_) | Id::Light(_) | Id::Text(_) => {}
+            Id::Volume | Id::App(_) | Id::Light(_) | Id::Text(_) | Id::Heading(_) => {}
         }
         self.keep_in_range();
         None
@@ -889,7 +961,7 @@ impl Quick {
     /// Pasa a la zona siguiente; con `rows`, a la de otra fila que quede más a mano.
     fn walk(&mut self, by: i32, rows: bool) {
         let (zones, content) = self.layout();
-        let zones: Vec<Zone> = zones.into_iter().filter(|z| !matches!(z.id, Id::Text(_))).collect();
+        let zones: Vec<Zone> = zones.into_iter().filter(|z| !read_only(z.id)).collect();
         let now = self.hover.and_then(|h| zones.iter().position(|z| z.id == h));
         let y = |z: &Zone| if z.body { TOP + z.area[1] } else if z.area[1] < TOP { z.area[1] } else { TOP + content + 9.0 };
         let to = match now {
@@ -948,11 +1020,13 @@ impl Quick {
         let pen = Pen { gfx, brush: &brush, s, p, f, r: &r };
 
         // Selector: la marca se desliza de una pestaña a la otra
-        let half = INNER / 2.0;
-        pen.pill([EDGE, 12.0, INNER, 30.0], 9.0, dim(p.hover, 0.7));
-        let mark = [EDGE + 2.0 + half * self.mark.value(), 14.0, half - 4.0, 26.0];
-        pen.pill(mark, 7.0, p.back);
-        pen.pill(mark, 7.0, p.hover);
+        if self.only == Only::All {
+            let half = INNER / 2.0;
+            pen.pill([EDGE, 12.0, INNER, 30.0], 9.0, dim(p.hover, 0.7));
+            let mark = [EDGE + 2.0 + half * self.mark.value(), 14.0, half - 4.0, 26.0];
+            pen.pill(mark, 7.0, p.back);
+            pen.pill(mark, 7.0, p.hover);
+        }
 
         let place = |z: &Zone| if z.body { [z.area[0], z.area[1] + TOP - self.scroll, z.area[2], z.area[3]] } else { z.area };
         for z in zones.iter().filter(|z| !z.body) {
@@ -1064,6 +1138,24 @@ impl Quick {
                 pen.text(&output.name, &f.title, [x + 28.0, y, w - 36.0, h], if output.current { p.accent } else { p.text });
             }
             Id::Mixer => fold("\u{E9E9}", "Volumen de cada programa", self.mixer),
+            Id::MicMute => {
+                button(7.0);
+                let (glyph, _, muted) = self.tile_look(Tile::Mic);
+                let color = if muted { p.muted } else { p.text };
+                pen.text(glyph, &f.glyph, [x, y, 34.0, h], color);
+                let say = if muted { "Micrófono en silencio" } else { "Micrófono activo" };
+                pen.text(say, &f.title, [x + 38.0, y, w - 130.0, h], color);
+                let hint = if muted { "Activar" } else { "Silenciar" };
+                pen.text(hint, &f.value, [x + w - 92.0, y, 84.0, h], p.muted);
+            }
+            Id::Input(i) => {
+                button(7.0);
+                let Some(input) = self.audio.inputs.get(i) else { return };
+                if input.current {
+                    pen.text("\u{E73E}", &f.small_glyph, [x, y, 28.0, h], p.accent);
+                }
+                pen.text(&input.name, &f.title, [x + 28.0, y, w - 36.0, h], if input.current { p.accent } else { p.text });
+            }
             Id::AppMute(i) => {
                 button(7.0);
                 let Some(app) = self.audio.apps.get(i) else { return };
@@ -1089,6 +1181,8 @@ impl Quick {
             Id::Native => foot("Las de Windows"),
             Id::Allow => foot("Permitirlo en Configuración"),
             Id::Text(text) => pen.text(text, &f.value, a, p.muted),
+            Id::Heading(text) => pen.text(text, &f.value, a, p.text),
+            Id::More => foot("Más opciones en Configuración"),
             Id::Group(g) => {
                 button(7.0);
                 let groups = self.groups();
@@ -1297,6 +1391,7 @@ mod tests {
         q.audio = Audio {
             volume: Some((0.5, true)),
             outputs: ["a", "b"].map(|n| Output { id: n.into(), name: n.into(), current: n == "a" }).into(),
+            inputs: ["m", "n"].map(|n| Output { id: n.into(), name: n.into(), current: n == "m" }).into(),
             apps: vec![Voice { key: "x".into(), name: "X".into(), level: 0.5, muted: false }; 2],
             mic: Some(false),
         };
@@ -1309,8 +1404,10 @@ mod tests {
     #[test]
     fn nothing_overlaps_and_nothing_sticks_out() {
         let mut q = full();
-        for (tab, open, editing) in [(Tab::Settings, false, false), (Tab::Settings, true, false), (Tab::Settings, false, true), (Tab::Notices, false, false)] {
-            (q.tab, q.outputs, q.mixer, q.editing) = (tab, open, open, editing);
+        let all = [(Tab::Settings, false, false), (Tab::Settings, true, false), (Tab::Settings, false, true), (Tab::Notices, false, false)];
+        let cases = all.map(|c| (Only::All, c)).into_iter().chain([Only::Sound, Only::Mic].map(|o| (o, (Tab::Settings, true, false))));
+        for (only, (tab, open, editing)) in cases {
+            (q.only, q.tab, q.outputs, q.mixer, q.editing) = (only, tab, open, open, editing);
             let (zones, content) = q.layout();
             let inside = |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] - 0.01 && b[0] < a[0] + a[2] - 0.01 && a[1] < b[1] + b[3] - 0.01 && b[1] < a[1] + a[3] - 0.01;
             for (i, z) in zones.iter().enumerate() {
@@ -1325,6 +1422,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sound_and_microphone_icons_show_only_theirs() {
+        let mut q = full();
+        let ids = |q: &Quick| q.zones().iter().map(|z| z.id).collect::<Vec<Id>>();
+        q.reset(Tab::Notices, Only::Sound);
+        let sound = ids(&q);
+        assert_eq!(q.tab, Tab::Settings);
+        for id in [Id::Volume, Id::Output(1), Id::App(1), Id::More, Id::Heading("Sonido")] {
+            assert!(sound.contains(&id), "{id:?}");
+        }
+        assert!(!sound.iter().any(|i| matches!(i, Id::Tab(_) | Id::Tile(_) | Id::Light(_) | Id::Edit | Id::Input(_) | Id::MicMute)), "{sound:?}");
+        // Al elegir altavoz la lista sigue abierta
+        assert_eq!(q.activate(Id::Output(1)), None);
+        assert!(ids(&q).contains(&Id::Output(1)));
+        assert_eq!(q.activate(Id::More), Some(Act::Page("ms-settings:sound")));
+
+        q.reset(Tab::Settings, Only::Mic);
+        let mic = ids(&q);
+        assert_eq!(mic.iter().filter(|i| matches!(i, Id::Input(_))).count(), 2);
+        assert!(mic.contains(&Id::MicMute) && mic.contains(&Id::Heading("Micrófono")));
+        assert!(!mic.iter().any(|i| matches!(i, Id::Tab(_) | Id::Tile(_) | Id::Volume | Id::Output(_) | Id::App(_))), "{mic:?}");
+        assert_eq!((q.activate(Id::MicMute), q.audio.mic), (None, Some(true)));
+        assert_eq!(q.activate(Id::Input(1)), None);
+        assert_eq!(q.activate(Id::More), Some(Act::Page(MICROPHONE)));
+        // Sin micrófonos lo dice, y el teclado no se para en lo que solo se lee
+        (q.audio.inputs, q.audio.mic) = (Vec::new(), None);
+        assert!(ids(&q).contains(&Id::Text("No hay ningún micrófono conectado")));
+        q.key(VK_TAB, false);
+        assert_eq!(q.hover, Some(Id::More));
+
+        // Y al volver al botón de ajustes rápidos está todo
+        q.reset(Tab::Settings, Only::All);
+        let all = ids(&q);
+        assert!(all.contains(&Id::Tab(Tab::Notices)) && all.iter().any(|i| matches!(i, Id::Tile(_))) && !all.contains(&Id::More));
     }
 
     #[test]

@@ -128,7 +128,6 @@ pub struct Cell {
     pub area: [f32; 4],
     /// Sin miniatura: se pinta el icono en su lugar.
     pub blank: bool,
-    pub minimized: bool,
     /// Icono de la bandeja: su número y su dibujo.
     pub tray: u32,
     pub image: Option<Bitmap>,
@@ -279,7 +278,6 @@ impl Card {
                 title: winlist::title(hwnd).into(),
                 area,
                 blank: thumb.is_none(),
-                minimized: unsafe { IsIconic(hwnd) }.as_bool(),
                 tray: 0,
                 image: None,
                 at: [area[0], area[1]],
@@ -318,7 +316,6 @@ impl Card {
                     title: tip.into(),
                     area,
                     blank: false,
-                    minimized: false,
                     tray: id,
                     image,
                     at: before.iter().find(|b| b.0 == id).map_or([area[0], area[1]], |b| b.1),
@@ -387,7 +384,7 @@ impl Card {
             .map(|a| {
                 let area = a.map(|v| v * s);
                 Cell {
-                    hwnd: HWND::default(), title: HSTRING::new(), area, blank: false, minimized: false, tray: 0,
+                    hwnd: HWND::default(), title: HSTRING::new(), area, blank: false, tray: 0,
                     image: None, at: [area[0], area[1]], _thumb: None,
                 }
             })

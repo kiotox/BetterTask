@@ -699,12 +699,10 @@ impl Gfx {
                                     self.icon(&icon.big, rect(cx - r, cy - r, cx + r, cy + r), 1.0);
                                 }
                             }
-                            // Como en Windows: el botón de cerrar sale al señalar la miniatura
+                            // Como en Windows: el botón de cerrar sale al señalar la miniatura. El
+                            // nombre de la aplicación ya está arriba: lo que hace cada ventana no se
+                            // escribe
                             let close = card.close_area(i).filter(|_| card.hover == Some(i));
-                            let end = close.map_or(x + w - 6.0 * s, |c| c[0] - 2.0 * s);
-                            brush.set(if cell.minimized { p.muted } else { p.text });
-                            let line = rect(x + 6.0 * s, y + 3.0 * s, end, base);
-                            self.text(&cell.title, &fonts.title, &line, &brush);
                             if let Some([cx, cy, cw, ch]) = close {
                                 if card.over_close {
                                     brush.set(CLOSE_RED);
