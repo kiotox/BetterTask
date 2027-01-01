@@ -20,7 +20,8 @@ pub const CARD_CLASS: PCWSTR = w!("BetterTaskCard");
 
 pub const PAD: f32 = 10.0;
 pub const HEADER: f32 = 28.0;
-pub const TITLE: f32 = 24.0;
+/// Franja sobre cada miniatura, para su botón de cerrar. En la primera fila es la línea del nombre.
+pub const STRIP: f32 = 24.0;
 const CELL_PAD: f32 = 6.0;
 const THUMB: (f32, f32) = (208.0, 117.0);
 const MIN_CELL: f32 = 110.0;
@@ -258,14 +259,16 @@ impl Card {
             found.push((*hwnd, thumb, size));
         }
         let widths: Vec<f32> = found.iter().map(|f| f.2 .0).collect();
-        let (areas, size) = layout(&widths, max_width, s);
+        // Tan altas como la más alta: las apaisadas no dejan hueco sobre las demás
+        let tall = found.iter().map(|f| f.2 .1).fold(0.0, f32::max);
+        let (areas, size) = layout(&widths, tall, max_width, s);
         let hidden = windows.len() - areas.len();
         self.crowded = hidden > 0;
         self.name = if hidden > 0 { format!("{name}  (+{hidden} más)") } else { name.to_string() }.into();
         for ((hwnd, thumb, (w, h)), area) in found.into_iter().zip(areas) {
             if let Some(thumb) = &thumb {
                 let left = (area[0] + (area[2] - w) / 2.0).round();
-                let top = (area[1] + (TITLE + CELL_PAD) * s + (THUMB.1 * s - h) / 2.0).round();
+                let top = (area[1] + (STRIP + 2.0) * s + (tall - h) / 2.0).round();
                 thumb.show(RECT {
                     left: left as i32,
                     top: top as i32,
@@ -536,13 +539,19 @@ impl Card {
     }
 
 
-    /// Botón de cerrar de una miniatura: arriba, al final de la línea del título. Encima de la
+    /// Hasta dónde puede llegar el nombre sin meterse bajo el botón de cerrar que se ve.
+    pub fn name_end(&self, end: f32) -> f32 {
+        let close = self.hover.filter(|i| self.cells.get(*i).is_some_and(|c| c.area[1] < (PAD + STRIP) * self.scale));
+        close.and_then(|i| self.close_area(i)).map_or(end, |c| end.min(c[0] - 4.0 * self.scale))
+    }
+
+    /// Botón de cerrar de una miniatura: arriba, en su franja. Encima de la
     /// miniatura no se vería, porque Windows la compone sobre la tarjeta.
     pub fn close_area(&self, i: usize) -> Option<[f32; 4]> {
         let cell = self.cells.get(i).filter(|_| matches!(self.kind, Some(Kind::Windows(_))))?;
         let ([x, y, w, _], s) = (cell.area, self.scale);
         let side = CLOSE_SIDE * s;
-        let top = y + 3.0 * s + (TITLE * s - side) / 2.0;
+        let top = y + (STRIP * s - side) / 2.0;
         Some([(x + w - side - 4.0 * s).round(), top.round(), side, side])
     }
 
@@ -621,9 +630,10 @@ fn fit((w, h): (f32, f32), s: f32) -> (f32, f32) {
 
 /// Reparte las miniaturas en un máximo de dos filas. Devuelve las que caben y el
 /// tamaño total de la tarjeta.
-fn layout(widths: &[f32], max_width: f32, s: f32) -> (Vec<[f32; 4]>, (f32, f32)) {
-    let (pad, header) = (PAD * s, HEADER * s);
-    let height = (THUMB.1 + CELL_PAD * 2.0 + TITLE) * s;
+/// `tall` es el alto de la miniatura más alta.
+fn layout(widths: &[f32], tall: f32, max_width: f32, s: f32) -> (Vec<[f32; 4]>, (f32, f32)) {
+    let pad = PAD * s;
+    let height = (tall + (STRIP + 2.0 + CELL_PAD) * s).round();
     let (mut x, mut row, mut right) = (pad, 0, 0.0f32);
     let mut areas = Vec::new();
     for w in widths {
@@ -634,12 +644,12 @@ fn layout(widths: &[f32], max_width: f32, s: f32) -> (Vec<[f32; 4]>, (f32, f32))
                 break;
             }
         }
-        areas.push([x, pad + header + row as f32 * height, w, height]);
+        areas.push([x, pad + row as f32 * height, w, height]);
         x += w;
         right = right.max(x);
     }
     let rows = row.min(ROWS - 1) + 1;
-    (areas, (right + pad, pad * 2.0 + header + rows as f32 * height))
+    (areas, (right + pad, pad * 2.0 + rows as f32 * height))
 }
 
 #[cfg(test)]
@@ -654,15 +664,25 @@ mod tests {
     }
 
     #[test]
+    fn the_thumbnail_sits_right_under_the_name() {
+        // La franja de la X es la línea del nombre, y una miniatura apaisada no deja hueco encima
+        for tall in [117.0, 60.0] {
+            let (areas, (_, h)) = layout(&[208.0, 208.0], tall, 1904.0, 1.0);
+            assert_eq!((areas[0][1], areas[0][3]), (PAD, tall + STRIP + 2.0 + CELL_PAD));
+            assert_eq!(h, PAD * 2.0 + areas[0][3]);
+        }
+    }
+
+    #[test]
     fn the_card_never_gets_wider_than_the_monitor() {
         for count in 1..40 {
             for max in [1064.0, 1904.0] {
-                let (areas, (w, h)) = layout(&vec![208.0; count], max, 1.0);
+                let (areas, (w, h)) = layout(&vec![208.0; count], 117.0, max, 1.0);
                 assert!(!areas.is_empty() && areas.len() <= count);
                 assert!(w <= max && h <= 400.0, "{count}: {w}x{h}");
             }
         }
-        assert_eq!(layout(&[208.0; 3], 1904.0, 1.0).0.len(), 3);
-        assert_eq!(layout(&[208.0; 20], 1064.0, 1.0).0.len(), 8);
+        assert_eq!(layout(&[208.0; 3], 117.0, 1904.0, 1.0).0.len(), 3);
+        assert_eq!(layout(&[208.0; 20], 117.0, 1064.0, 1.0).0.len(), 8);
     }
 }

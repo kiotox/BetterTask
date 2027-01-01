@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO, DrawIconEx,
 
 use crate::barra::anim::{Item, CLOCK, MEDIA, NET, PERF, POWER, QUICK, SOUND, START, TRAY};
 use crate::paneles::calendar::Calendar;
-use crate::paneles::card::{self, Card, Kind, HEADER, PAD, TITLE, TRAY_ICON};
+use crate::paneles::card::{self, Card, Kind, HEADER, PAD, STRIP, TRAY_ICON};
 use crate::barra::media::{clock, Song};
 use crate::barra::net::{Link, Net};
 use crate::comun::paint::{Bitmap, Brush, Color, Painter, Rect};
@@ -641,15 +641,22 @@ impl Gfx {
             {
                 let brush = Brush::new(p.text);
                 let mut left = pad + 6.0 * s;
-                if let Some(icon) = &card.icon {
-                    let top = pad + 4.0 * s;
-                    self.icon(&icon.small, rect(left, top, left + 16.0 * s, top + 16.0 * s), 1.0);
+                let mark = rect(left, pad + 4.0 * s, left + 16.0 * s, pad + 20.0 * s);
+                if card.icon.is_some() {
                     left += 24.0 * s;
                 }
                 let line = rect(left, pad, size.0 - pad - 4.0 * s, pad + 24.0 * s);
                 // En la bandeja, el nombre del icono señalado ocupa el título
                 let pointed = card.hover.and_then(|i| card.cells.get(i)).filter(|c| c.tray != 0 && !c.title.is_empty());
-                self.text(pointed.map_or(&card.name, |c| &c.title), &fonts.heading, &line, &brush);
+                let name = pointed.map_or(&card.name, |c| &c.title);
+                // En la vista previa se escribe después: el fondo de la señalada lo taparía
+                let previews = matches!(card.kind, Some(Kind::Windows(_)));
+                if !previews {
+                    if let Some(icon) = &card.icon {
+                        self.icon(&icon.small, mark, 1.0);
+                    }
+                    self.text(name, &fonts.heading, &line, &brush);
+                }
                 match card.kind {
                     Some(Kind::Perf) => self.graphs(size, s, p, fonts, history, &brush),
                     Some(Kind::Media) => {
@@ -691,7 +698,7 @@ impl Gfx {
                                 brush.set(p.hover);
                                 self.pill(x, y, x + w, y + h - 2.0 * s, 6.0 * s, &brush);
                             }
-                            let base = y + 3.0 * s + TITLE * s;
+                            let base = y + STRIP * s;
                             if cell.blank {
                                 if let Some(icon) = &card.icon {
                                     let r = (icon.big.size().0 / 2.0).min(20.0 * s);
@@ -713,6 +720,14 @@ impl Gfx {
                             }
                         }
                     }
+                }
+                if previews {
+                    if let Some(icon) = &card.icon {
+                        self.icon(&icon.small, mark, 1.0);
+                    }
+                    brush.set(p.text);
+                    let end = card.name_end(size.0 - pad - 4.0 * s);
+                    self.text(name, &fonts.heading, &rect(left, pad, end, pad + 24.0 * s), &brush);
                 }
             }
             self.target.end();
