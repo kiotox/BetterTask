@@ -4,14 +4,19 @@
 //! puede cambiar lo que abre. Al pulsarlo, el Explorador ejecuta la orden «ventana nueva» de su
 //! clase; una igual en la rama del usuario va por delante de la de Windows, que no se toca.
 //!
+//! Windows 11 26H2 ya no mira esa orden: enseña una ventana que tiene preparada. Para eso la
+//! barra vigila las ventanas del Explorador que salen justo al pulsar Win+E, las cierra y abre
+//! la nuestra (`is_windows_own`).
+//!
 //! Solo existe mientras la barra está abierta: lo quitan ella, al salir o al fallar, y el
 //! vigilante. Las claves son volátiles: si se va la luz, Windows no las conserva. Se apunta
 //! cuáles se han creado para borrar esas y ninguna más.
 
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Registry::*;
 
-use crate::comun::util::{log, reg_dword, reg_string, wide};
+use crate::comun::util::{class_name, log, reg_dword, reg_string, wide};
 
 const BASE: &str = r"Software\Classes";
 const STEPS: [&str; 5] = ["CLSID", "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "shell", "opennewwindow", "command"];
@@ -19,6 +24,11 @@ const STEPS: [&str; 5] = ["CLSID", "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "sh
 const DELEGATE: &str = "DelegateExecute";
 /// Cuántas de las claves de `STEPS`, contando desde el final, hemos creado. También marca que es nuestro.
 const MADE: &str = "BetterTask";
+
+/// Si es una ventana de carpetas del Explorador de Windows.
+pub fn is_windows_own(hwnd: HWND) -> bool {
+    class_name(hwnd) == "CabinetWClass"
+}
 
 /// Lo pone o lo quita. Llamarlo de más no cuesta nada.
 pub fn apply(on: bool) {
