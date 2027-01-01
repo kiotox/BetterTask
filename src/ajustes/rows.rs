@@ -111,6 +111,13 @@ pub fn shown(section: usize, config: &Config) -> Vec<&'static Row> {
     SECTIONS[section].rows.iter().filter(|r| custom || !r.key.starts_with("paleta_")).collect()
 }
 
+/// Dónde queda el foco que estaba en la fila `at`, de la opción `key`, cuando cambian las que
+/// se ven: en la misma opción y, si ya no está, en la más cercana.
+pub fn keep_focus(rows: &[&Row], key: Option<&str>, at: usize) -> usize {
+    let same = key.and_then(|key| rows.iter().position(|r| r.key == key));
+    same.unwrap_or_else(|| at.min(rows.len().saturating_sub(1)))
+}
+
 /// El nombre de una opción, para decir de cuál depende otra.
 pub fn title(key: &str) -> &'static str {
     SECTIONS.iter().flat_map(|s| s.rows).find(|r| r.key == key).map_or("", |r| r.title)
@@ -201,6 +208,20 @@ mod tests {
         assert_eq!(keys(&c), 0);
         c.read("paleta=personalizada");
         assert_eq!(keys(&c), 4);
+    }
+
+    #[test]
+    fn the_focus_survives_rows_coming_and_going() {
+        let mut c = Config::default();
+        c.read("paleta=personalizada");
+        let all = shown(0, &c);
+        let last = all.len() - 1;
+        c.read("paleta=actual");
+        let few = shown(0, &c);
+        // La misma opción, aunque cambie de puesto, y nunca fuera de la lista
+        assert_eq!(few[keep_focus(&few, Some(all[last].key), last)].key, all[last].key);
+        assert_eq!(keep_focus(&few, Some("paleta_opacidad"), last), few.len() - 1);
+        assert_eq!(keep_focus(&few, None, 1), 1);
     }
 
     #[test]

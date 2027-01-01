@@ -5,7 +5,7 @@
 //! degradado, brillo en el borde y grano, y nunca baja de la opacidad que hace falta para leer.
 
 use windows::Win32::Graphics::Gdi::{
-    GetSysColor, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX,
+    GetSysColor, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -130,8 +130,8 @@ pub fn snap(value: &str, allowed: [u8; 3], fallback: u8) -> u8 {
 pub struct System {
     /// «Efectos de transparencia» de Windows.
     pub transparency: bool,
-    /// Con alto contraste: fondo, texto y resaltado de Windows.
-    pub contrast: Option<[u32; 3]>,
+    /// Con alto contraste: fondo, texto, resaltado y texto sobre el resaltado de Windows.
+    pub contrast: Option<[u32; 4]>,
 }
 
 impl Default for System {
@@ -158,7 +158,9 @@ impl System {
         };
         Self {
             transparency: reg_dword(PERSONALIZE, "EnableTransparency") != Some(0),
-            contrast: on.then(|| [color(COLOR_WINDOW), color(COLOR_WINDOWTEXT), color(COLOR_HIGHLIGHT)]),
+            contrast: on.then(|| {
+                [COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT].map(color)
+            }),
         }
     }
 }
@@ -231,6 +233,7 @@ impl Material {
             shine: self.shine,
             grain: self.grain,
             edge,
+            over: false,
         }
     }
 }
@@ -243,6 +246,8 @@ pub struct Palette {
     pub muted: Color,
     pub hover: Color,
     pub accent: Color,
+    /// Lo que se escribe encima del acento.
+    pub on_accent: Color,
     /// Opacidad de la sombra de la barra flotante.
     pub shadow: f32,
     /// Nada en el estilo clásico y opaco.
@@ -282,6 +287,7 @@ impl Palette {
             muted: m(dark.muted, light.muted),
             hover: m(dark.hover, light.hover),
             accent: m(dark.accent, light.accent),
+            on_accent: m(dark.on_accent, light.on_accent),
             shadow: dark.shadow + (light.shadow - dark.shadow) * t,
             material,
         }
@@ -329,14 +335,15 @@ impl Palette {
             muted,
             hover: pick(rgba(0xFFFFFF, 0.09), rgba(0x000000, 0.07)),
             accent,
+            on_accent: back,
             // Con cristal, más sombra: parece que está más alto
             shadow: if light { 0.16 } else { 0.34 } * if look.style == Style::Glass { 1.3 } else { 1.0 },
-            material: material(light, back, text, muted, look, system),
+            material: material(light, back, [text, muted, accent], look, system),
         }
     }
 
-    fn high_contrast([back, text, mark]: [u32; 3]) -> Self {
-        let (back, text, mark) = (rgba(back, 1.0), rgba(text, 1.0), rgba(mark, 1.0));
+    fn high_contrast(colors: [u32; 4]) -> Self {
+        let [back, text, mark, on_mark] = colors.map(|c| rgba(c, 1.0));
         Self {
             back,
             line: text,
@@ -344,13 +351,14 @@ impl Palette {
             muted: text,
             hover: Color { a: 0.4, ..mark },
             accent: mark,
+            on_accent: on_mark,
             shadow: 0.0,
             material: None,
         }
     }
 }
 
-fn material(light: bool, back: Color, text: Color, muted: Color, look: &Appearance, system: &System) -> Option<Material> {
+fn material(light: bool, back: Color, inks: [Color; 3], look: &Appearance, system: &System) -> Option<Material> {
     // La opacidad solo se elige en la paleta personalizada
     let chosen = if look.palette == PaletteId::Custom { look.opacity as f32 / 100.0 } else { 1.0 };
     let (style_alpha, lift, sink, shine, grain) = match look.style {
@@ -365,7 +373,7 @@ fn material(light: bool, back: Color, text: Color, muted: Color, look: &Appearan
     }
     let (top, bottom) = (mix(back, WHITE, lift), mix(back, BLACK, sink));
     let glossy = mix(top, WHITE, shine);
-    let alpha = readable_alpha(wanted, &[top, glossy, bottom], text, muted);
+    let alpha = readable_alpha(wanted, &[top, glossy, bottom], back, inks);
     let white = |a: f32| Color { a, ..WHITE };
     let black = |a: f32| Color { a, ..BLACK };
     let (rim_top, rim_bottom) = match (look.style, light) {
@@ -380,12 +388,16 @@ fn material(light: bool, back: Color, text: Color, muted: Color, look: &Appearan
 }
 
 /// La menor opacidad, a partir de la pedida, con la que se lee sobre blanco y sobre negro.
-fn readable_alpha(wanted: f32, fills: &[Color], text: Color, muted: Color) -> f32 {
+fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accent]: [Color; 3]) -> f32 {
+    // El de Windows, en la barra acoplada, puede no verse ni sobre el fondo opaco: no cuenta
+    let mark = contrast(accent, back) >= MUTED_CONTRAST;
     let reads = |a: f32| {
         fills.iter().all(|fill| {
             [BLACK, WHITE].into_iter().all(|behind| {
                 let seen = mix(behind, *fill, a);
-                contrast(text, seen) >= TEXT_CONTRAST && contrast(muted, seen) >= MUTED_CONTRAST
+                contrast(text, seen) >= TEXT_CONTRAST
+                    && contrast(muted, seen) >= MUTED_CONTRAST
+                    && (!mark || contrast(accent, seen) >= MUTED_CONTRAST)
             })
         })
     };
@@ -430,6 +442,9 @@ mod tests {
             for palette in PaletteId::ALL {
                 looks.push(look(palette, style));
             }
+            // Un gris que pasa justo sobre negro y se pierde al transparentar
+            let grey = Appearance { back: 0, accent: 0x757575, intensity: 100, opacity: 70, ..look(PaletteId::Custom, style) };
+            looks.push(grey);
             for back in [0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x808080] {
                 for intensity in INTENSITIES {
                     for opacity in OPACITIES {
@@ -448,6 +463,10 @@ mod tests {
                             let seen = mix(behind, fill, a);
                             assert!(contrast(p.text, seen) >= TEXT_CONTRAST, "{l:?} {t} texto");
                             assert!(contrast(p.muted, seen) >= MUTED_CONTRAST, "{l:?} {t} secundario");
+                            // Las flechas de la red y las marcas van en el color de acento
+                            if l.palette != PaletteId::Current || floating {
+                                assert!(contrast(p.accent, seen) >= MUTED_CONTRAST, "{l:?} {t} marca");
+                            }
                         }
                     }
                     // El de siempre en la barra acoplada es el de Windows, que no elegimos
@@ -475,9 +494,11 @@ mod tests {
 
     #[test]
     fn high_contrast_uses_windows_colours() {
-        let system = System { transparency: true, contrast: Some([0x000000, 0xFFFFFF, 0x1AEBFF]) };
+        let system = System { transparency: true, contrast: Some([0x000000, 0xFFFFFF, 0x000080, 0xFFFFFF]) };
         let p = Palette::new(1.0, WHITE, true, &look(PaletteId::Amber, Style::Glass), &system);
-        assert_eq!((p.back, p.text, p.accent, p.material), (rgba(0, 1.0), WHITE, rgba(0x1AEBFF, 1.0), None));
+        assert_eq!((p.back, p.text, p.accent, p.material), (rgba(0, 1.0), WHITE, rgba(0x000080, 1.0), None));
+        // Sobre el resaltado, el texto que dice Windows, no el fondo
+        assert_eq!(p.on_accent, WHITE);
     }
 
     #[test]

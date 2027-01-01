@@ -429,7 +429,7 @@ impl Gfx {
                         self.pill(x - w - edge, y - h - edge, x + w + edge, y + h + edge, h + edge, &brush);
                         brush.set(p.accent);
                         self.pill(x - w, y - h, x + w, y + h, h, &brush);
-                        brush.set(p.back);
+                        brush.set(p.on_accent);
                         let text = if scene.notices > 9 { "9+".into() } else { HSTRING::from(scene.notices.to_string()) };
                         self.text(&text, &scene.fonts.label, &rect(x - w, y - h, x + w, y + h), &brush);
                     }

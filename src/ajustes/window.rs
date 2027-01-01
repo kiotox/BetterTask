@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
+use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CommDlgExtendedError, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -19,9 +19,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::rows::{self, Kind, Row, SECTIONS};
 use crate::barra::app::style_menus;
 use crate::barra::screens;
-use crate::comun::paint::{Brush, Color, Painter, Rect};
+use crate::comun::paint::{Brush, Color, Painter, Rect, Skin};
 use crate::comun::settings::{accent, rgba, Config, Palette};
 use crate::comun::theme::{Appearance, PaletteId, System};
+use crate::comun::util;
 use crate::sistema::{guard, startup};
 
 // Medidas, en puntos
@@ -120,6 +121,9 @@ struct App {
     fonts: Fonts,
     surface: Option<Surface>,
     config: Config,
+    /// Transparencia, alto contraste y acento de Windows; se vuelven a mirar cuando avisa.
+    system: System,
+    accent: Color,
     startup: bool,
     /// Si la barra está abierta.
     bar: bool,
@@ -246,14 +250,13 @@ impl App {
     fn draw(&self, w: f32, h: f32) -> Vec<(Rect, Hit)> {
         let s = self.s;
         let light = self.config.theme.is_light();
-        let system = System::read();
-        let p = Palette::new(if light { 1.0 } else { 0.0 }, accent(), true, &self.config.look, &system);
+        let p = self.sample(self.config.look.palette);
         let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
         // Con alto contraste no se aclara nada: mandan los colores de Windows, sea cual sea el tema
-        let high = system.contrast.is_some();
+        let high = self.system.contrast.is_some();
         let card = if high { p.back } else { blend(p.back, fade(white, if light { 0.75 } else { 0.045 })) };
         // Sobre el color de énfasis, claro en el tema oscuro, se lee mejor el fondo
-        let on_accent = if light && !high { white } else { p.back };
+        let on_accent = if light && !high { white } else { p.on_accent };
         let mut hits = Vec::new();
         self.painter.clear(p.back);
 
@@ -291,7 +294,7 @@ impl App {
                 let hot = usable && clicked && self.hover == Some(hit);
                 self.card(r, 8.0, if hot { blend(card, p.hover) } else { card }, p.line);
                 if row.kind == Kind::Preview {
-                    self.preview(r, light);
+                    self.preview(r);
                     continue;
                 }
                 let mut reached = Vec::new();
@@ -441,7 +444,7 @@ impl App {
     fn sample(&self, id: PaletteId) -> Palette {
         let t = if self.config.theme.is_light() { 1.0 } else { 0.0 };
         let look = Appearance { palette: id, ..self.config.look };
-        Palette::new(t, accent(), true, &look, &System::read())
+        Palette::new(t, self.accent, true, &look, &self.system)
     }
 
     fn chosen(&self, key: &str) -> u32 {
@@ -449,9 +452,9 @@ impl App {
     }
 
     /// Una isla en pequeño sobre unas franjas de colores, que enseñan lo que se transparenta.
-    fn preview(&self, r: Rect, light: bool) {
+    fn preview(&self, r: Rect) {
         let s = self.s;
-        let p = Palette::new(if light { 1.0 } else { 0.0 }, accent(), true, &self.config.look, &System::read());
+        let p = self.sample(self.config.look.palette);
         let stage = Rect { left: r.left + 4.0 * s, top: r.top + 4.0 * s, right: r.right - 4.0 * s, bottom: r.bottom - 4.0 * s };
         let stripes = [0x3B5BDB, 0xE8590C, 0x2F9E44, 0xF1F3F5, 0x862E9C, 0x212529];
         let wide = (stage.right - stage.left) / stripes.len() as f32;
@@ -462,7 +465,8 @@ impl App {
         let middle = (r.left + r.right) / 2.0;
         let bar = boxed((middle - 120.0 * s).round(), (r.top + 11.0 * s).round(), (240.0 * s).round(), (38.0 * s).round());
         match &p.material {
-            Some(m) => self.painter.panel(&bar, 13.0 * s, &m.skin(s.round().max(1.0), false)),
+            // Aquí no hay ventana transparente debajo: las franjas se mezclan al pintar
+            Some(m) => self.painter.panel(&bar, 13.0 * s, &Skin { over: true, ..m.skin(s.round().max(1.0), false) }),
             None => self.card(bar, 13.0, p.back, p.line),
         }
         for i in 0..4 {
@@ -476,7 +480,7 @@ impl App {
 
     fn draw_notice(&self, r: Rect, p: &Palette, on_accent: Color, hits: &mut Vec<(Rect, Hit)>) {
         let s = self.s;
-        let text = if self.failed { "No se ha podido guardar el cambio. Prueba otra vez." } else { "BetterTask está cerrada. Los cambios se verán al abrirla." };
+        let text = if self.failed { "No se ha podido hacer el cambio. Prueba otra vez." } else { "BetterTask está cerrada. Los cambios se verán al abrirla." };
         let b = boxed(r.right - 76.0 * s, r.top + 5.0 * s, 76.0 * s, CONTROL * s);
         self.write(text, &self.fonts.small, Rect { right: if self.bar { r.right } else { b.left - 12.0 * s }, ..r }, p.text);
         if !self.bar {
@@ -515,13 +519,29 @@ impl App {
 
     /// Manda uno o varios cambios, escritos como en el .ini.
     fn send(&mut self, lines: &str) {
+        let focused = self.focused_key();
         self.failed = !super::change(&mut self.config, lines);
         self.look();
         self.style();
-        // Con otra paleta cambian las filas que se enseñan
-        if let Hit::Row(i) = self.focus {
-            self.focus = Hit::Row(i.min(self.rows().len() - 1));
+        self.settle(focused);
+    }
+
+    /// La opción que tiene el foco, si lo tiene una fila.
+    fn focused_key(&self) -> Option<&'static str> {
+        match self.focus {
+            Hit::Row(i) => self.rows().get(i).map(|r| r.key),
+            _ => None,
         }
+    }
+
+    /// Tras cambiar los ajustes pueden verse otras filas: el foco sigue en su opción y lo que
+    /// se señalaba antes deja de valer hasta que se pinte.
+    fn settle(&mut self, focused: Option<&'static str>) {
+        if let Hit::Row(i) = self.focus {
+            self.focus = Hit::Row(rows::keep_focus(&self.rows(), focused, i));
+        }
+        self.hits.clear();
+        (self.hover, self.pressed) = (None, None);
         self.scroll_to(self.scroll);
     }
 
@@ -576,10 +596,18 @@ impl App {
 
     /// Lo que haya cambiado mientras la ventana no se usaba.
     fn reload(&mut self) {
-        self.config = Config::load();
+        let focused = self.focused_key();
+        let config = Config::load();
+        // Activar la ventana con un clic no debe perder lo que se señala
+        let changed = config != self.config;
+        self.config = config;
+        (self.system, self.accent) = (System::read(), accent());
         self.startup = startup::enabled();
         self.look();
         self.style();
+        if changed {
+            self.settle(focused);
+        }
         self.redraw();
     }
 
@@ -662,7 +690,7 @@ impl App {
 
     /// Pasa al valor de al lado; con `round`, del último al primero.
     fn turn(&mut self, i: usize, by: isize, round: bool) {
-        let row = self.rows()[i];
+        let Some(&row) = self.rows().get(i) else { return };
         let n = match row.kind {
             Kind::Choice(list) => list.len(),
             Kind::Palettes => PaletteId::ALL.len(),
@@ -759,6 +787,16 @@ unsafe fn open_colors(hwnd: HWND, key: &'static str, now: u32) {
         if chosen != now {
             with(|a| a.set(key, &format!("#{chosen:06x}")));
         }
+        return;
+    }
+    // Cancelar no da error; no poder abrirlo, sí
+    let error = CommDlgExtendedError();
+    if error.0 != 0 {
+        util::log(&format!("configuración, cuadro de colores: error 0x{:04x}", error.0));
+        with(|a| {
+            a.failed = true;
+            a.redraw();
+        });
     }
 }
 
@@ -766,18 +804,18 @@ unsafe fn open_colors(hwnd: HWND, key: &'static str, now: u32) {
 /// siguen llegando mensajes.
 unsafe fn open_menu(hwnd: HWND, i: usize) {
     let color = with(|a| {
-        let row = a.rows()[i];
+        let row = a.rows().get(i).copied()?;
         (row.kind == Kind::Color).then(|| (row.key, a.chosen(row.key)))
     });
     if let Some((key, now)) = color.flatten() {
         return open_colors(hwnd, key, now);
     }
     let Some((list, at, place, key)) = with(|a| {
-        let row = a.rows()[i];
+        let row = a.rows().get(i).copied()?;
         let place = a.hits.iter().find(|h| h.1 == Hit::Row(i)).map(|h| h.0);
         let (list, at) = a.values(row);
-        (list, at, place, row.key)
-    }) else {
+        Some((list, at, place, row.key))
+    }).flatten() else {
         return;
     };
     let (Some(place), Ok(menu)) = (place, CreatePopupMenu()) else { return };
@@ -841,6 +879,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
         }
         WM_SETTINGCHANGE => {
             with(|a| {
+                (a.system, a.accent) = (System::read(), accent());
                 a.style();
                 a.redraw();
             });
@@ -956,7 +995,8 @@ pub fn run() -> Result<()> {
         let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
         let painter = Painter::new()?;
         let app = App {
-            hwnd, s, fonts: fonts(&painter, s)?, painter, surface: None, config: Config::load(), startup: startup::enabled(),
+            hwnd, s, fonts: fonts(&painter, s)?, painter, surface: None, config: Config::load(), system: System::read(), accent: accent(),
+            startup: startup::enabled(),
             bar: super::bar().is_some(), failed: false, section: 0, scroll: 0.0, hits: Vec::new(), hover: None, pressed: None,
             focus: Hit::Section(0), keys: false, tracking: false, slides: HashMap::new(), ticked: Instant::now(), calm: calm(),
         };

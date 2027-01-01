@@ -334,7 +334,7 @@ impl Calendar {
                 let today = day == self.today;
                 let (_, m, d) = day.parts();
                 let color = match () {
-                    _ if today => p.back,
+                    _ if today => p.on_accent,
                     _ if page.outside(day) => dim(p.muted, 0.5),
                     _ if n % 7 > 4 => p.muted,
                     _ => p.text,
@@ -347,7 +347,7 @@ impl Calendar {
                 } else {
                     pill(r(x + 2.0, y, column - 4.0, tall - 2.0), 9.0, dim(if today { p.accent } else { p.hover }, if today { a } else { a * 0.6 }));
                     text(&d.to_string(), &f.day, r(x, y + 7.0, column, 22.0), dim(color, a));
-                    text(&cut(MONTHS[m as usize - 1]), &f.label,r(x, y + 30.0, column, 14.0), dim(if today { p.back } else { p.muted }, a));
+                    text(&cut(MONTHS[m as usize - 1]), &f.label,r(x, y + 30.0, column, 14.0), dim(if today { p.on_accent } else { p.muted }, a));
                 }
             }
         };

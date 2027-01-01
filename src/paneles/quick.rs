@@ -1186,7 +1186,7 @@ impl Quick {
             Id::MicPage => {
                 button(9.0);
                 let on = self.tile_look(Tile::Mic).2;
-                pen.text("\u{E713}", &f.small_glyph, a, if on { p.back } else if hot { p.text } else { p.muted });
+                pen.text("\u{E713}", &f.small_glyph, a, if on { p.on_accent } else if hot { p.text } else { p.muted });
             }
             Id::Edit => foot(if self.editing { "Hecho" } else { "Editar botones" }),
             Id::Settings => foot("Configuración"),
@@ -1246,7 +1246,7 @@ impl Quick {
             _ => dim(p.hover, if shown { 1.0 } else { 0.4 }),
         };
         pen.pill(a, 9.0, back);
-        let ink = |c: Color| if on { p.back } else if shown { c } else { dim(c, 0.45) };
+        let ink = |c: Color| if on { p.on_accent } else if shown { c } else { dim(c, 0.45) };
         pen.text(glyph, &f.glyph, [x + 4.0, y, 34.0, h], ink(p.text));
         let name = TILES.iter().find(|t| t.0 == tile).map_or("", |t| t.2);
         let state = if self.editing { if shown { "Se ve" } else { "Escondido" } } else { state };
@@ -1254,7 +1254,7 @@ impl Quick {
         let away = !self.editing && tile != Tile::Mic;
         let end = if away || self.editing { 20.0 } else { 32.0 };
         pen.text(name, &f.heading, [x + 42.0, y + 8.0, w - 42.0 - end, 18.0], ink(p.text));
-        pen.text(state, &f.artist, [x + 42.0, y + 25.0, w - 42.0 - end, 15.0], if on { dim(p.back, 0.85) } else { ink(p.muted) });
+        pen.text(state, &f.artist, [x + 42.0, y + 25.0, w - 42.0 - end, 15.0], if on { dim(p.on_accent, 0.85) } else { ink(p.muted) });
         if self.editing {
             pen.text(if shown { "\u{E7B3}" } else { "\u{ED1A}" }, &f.small_glyph, [x + w - 24.0, y, 20.0, h], ink(p.muted));
         } else if away {

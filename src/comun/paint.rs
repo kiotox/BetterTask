@@ -42,6 +42,9 @@ pub struct Skin {
     pub grain: f32,
     /// Grosor del borde.
     pub edge: f32,
+    /// Se compone sobre lo que haya debajo en vez de sustituirlo: para quien no tiene detrás
+    /// una ventana transparente, como la muestra de la configuración.
+    pub over: bool,
 }
 
 /// Imagen con alfa premultiplicado, BGRA.
@@ -262,8 +265,9 @@ impl Painter {
         }
     }
 
-    /// Rectángulo redondeado con esa superficie. Sustituye lo que hubiera debajo, también la
-    /// transparencia: una superficie translúcida no lleva detrás ni la sombra ni el borde.
+    /// Rectángulo redondeado con esa superficie. Salvo con `over`, sustituye lo que hubiera
+    /// debajo, también la transparencia: una superficie translúcida no lleva detrás ni la sombra
+    /// ni el borde.
     pub fn panel(&self, r: &Rect, radius: f32, skin: &Skin) {
         if r.right <= r.left || r.bottom <= r.top {
             return;
@@ -315,7 +319,8 @@ impl Painter {
                     c = Color { r: c.r + g, g: c.g + g, b: c.b + g, a: c.a };
                 }
                 let src = premultiply(c, cover);
-                let keep = (255.0 * (1.0 - cover)).round() as u32;
+                let under = if skin.over { src[3] as f32 / 255.0 } else { cover };
+                let keep = (255.0 * (1.0 - under)).round() as u32;
                 for (to, from) in p.iter_mut().zip(src) {
                     *to = (from as u32 + (*to as u32 * keep + 127) / 255).min(255) as u8;
                 }
@@ -696,7 +701,7 @@ mod tests {
     fn a_panel_replaces_what_is_under_it_and_stays_premultiplied() {
         let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
         let half = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 };
-        let skin = Skin { top: half, bottom: half, rim_top: Color::default(), rim_bottom: Color::default(), shine: 0.0, grain: 0.05, edge: 1.0 };
+        let skin = Skin { top: half, bottom: half, rim_top: Color::default(), rim_bottom: Color::default(), shine: 0.0, grain: 0.05, edge: 1.0, over: false };
         let r = Rect { left: 2.0, top: 2.0, right: 22.0, bottom: 14.0 };
         let px = canvas(24, 16, |p| {
             p.clear(black);
@@ -707,6 +712,13 @@ mod tests {
         // Fuera y en las esquinas recortadas sigue lo de antes
         assert_eq!((alpha(&px, 24, 0, 0), alpha(&px, 24, 2, 2)), (255, 255));
         assert!(px.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        // Compuesto encima, lo de debajo sigue contando
+        let on_top = canvas(24, 16, |p| {
+            p.clear(black);
+            p.panel(&r, 5.0, &Skin { over: true, ..skin });
+        });
+        assert_eq!(alpha(&on_top, 24, 12, 8), 255);
+        assert!(on_top[(8 * 24 + 12) * 4] > 100);
         // Repintar solo una parte da lo mismo: el grano no se mueve
         let part = canvas(24, 16, |p| {
             p.clear(black);
