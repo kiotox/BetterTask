@@ -28,6 +28,8 @@ pub enum Cmd {
     AppMute(String, bool),
     Mic(bool),
     Power(i32),
+    /// Cómo se reparten las pantallas: 1 solo la del PC, 2 duplicar, 4 extender, 8 solo la segunda.
+    Project(u32),
     Quit,
 }
 
@@ -74,7 +76,8 @@ pub enum News {
     /// `None` si Windows no deja leerlas.
     Notices(Option<Vec<Notice>>),
     /// Proyectando ahora mismo, y subtítulos en directo abiertos.
-    Extras { projecting: bool, captions: bool },
+    /// `screens` es el reparto de las pantallas, como en `Cmd::Project`; 0 si no se sabe.
+    Extras { projecting: bool, captions: bool, screens: u32 },
     Power(&'static str),
     Icons(Vec<(String, Option<icons::Image>)>),
     /// Windows no ha hecho caso al cambiar de salida.
@@ -508,6 +511,11 @@ mod real {
                 }),
                 Cmd::Output(id) => self.choose(&id),
                 Cmd::Power(mode) => (self.publish)(News::Power(power_name(mode))),
+                Cmd::Project(how) => {
+                    // Lo mismo que hace Windows con Win+P, sin abrir su panel
+                    let _ = SetDisplayConfig(None, None, SDC_APPLY | SET_DISPLAY_CONFIG_FLAGS(how));
+                    (self.publish)(extras());
+                }
                 Cmd::Quit => {}
             }
         }
@@ -520,7 +528,7 @@ mod real {
     pub fn audio(rx: Receiver<Cmd>, tx: Sender<Cmd>, publish: &dyn Fn(News)) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            publish(News::Extras { projecting: projecting(), captions: running("LiveCaptions.exe") });
+            publish(extras());
             let mut power = std::ptr::null_mut();
             let watched = PowerRegisterForEffectivePowerModeNotifications(
                 EFFECTIVE_POWER_MODE_V2, Some(power_changed), Some(&tx as *const _ as *const _), &mut power,
@@ -600,6 +608,23 @@ mod real {
         }
     }
 
+    unsafe fn extras() -> News {
+        News::Extras { projecting: projecting(), captions: running("LiveCaptions.exe"), screens: screens() }
+    }
+
+    /// El reparto de pantallas que se está usando.
+    unsafe fn screens() -> u32 {
+        let (mut paths, mut modes) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes).is_err() {
+            return 0;
+        }
+        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID(0);
+        let asked = QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut paths, path.as_mut_ptr(), &mut modes, mode.as_mut_ptr(), Some(&mut topology));
+        if asked.is_ok() { topology.0 as u32 } else { 0 }
+    }
+
     unsafe fn projecting() -> bool {
         let (mut paths, mut modes) = (0, 0);
         if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).is_err() {
@@ -654,7 +679,7 @@ mod real {
 
     pub fn audio(rx: Receiver<Cmd>, _: Sender<Cmd>, publish: &dyn Fn(News)) {
         let mut now = invented();
-        publish(News::Extras { projecting: true, captions: false });
+        publish(News::Extras { projecting: true, captions: false, screens: 4 });
         publish(News::Power(power_name(3)));
         publish(News::Audio(now.clone()));
         while let Ok(first) = rx.recv() {
@@ -685,6 +710,10 @@ mod real {
                     }
                     Cmd::App(key, v) => note(&format!("volumen de {key} {:.0}", v * 100.0)),
                     Cmd::AppMute(key, on) => note(&format!("silencio de {key} {on}")),
+                    Cmd::Project(how) => {
+                        note(&format!("pantallas {how}"));
+                        publish(News::Extras { projecting: false, captions: false, screens: how });
+                    }
                     Cmd::Audio | Cmd::Level | Cmd::Power(_) => {}
                 }
             }
@@ -749,7 +778,7 @@ mod tests {
                     a.outputs.iter().filter(|o| o.current).count(), a.apps.len(), a.mic.is_some()
                 ),
                 News::Power(p) => println!("energía {p}"),
-                News::Extras { projecting, captions } => println!("proyectando {projecting}, subtítulos {captions}"),
+                News::Extras { projecting, captions, screens } => println!("proyectando {projecting}, subtítulos {captions}, pantallas {screens}"),
                 _ => println!("otra cosa"),
             }
         }

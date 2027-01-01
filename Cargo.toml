@@ -1,6 +1,6 @@
 [package]
 name = "BetterTask"
-version = "0.16.0"
+version = "0.16.1"
 edition = "2021"
 description = "Barra de tareas minimalista para Windows 11"
 publish = false

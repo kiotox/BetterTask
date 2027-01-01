@@ -52,6 +52,14 @@ pub enum Tile {
     Theme,
 }
 
+/// Repartos de pantallas, como los de Win+P: su número para Windows, nombre, nombre corto e icono.
+const SCREENS: [(u32, &str, &str, &str); 4] = [
+    (1, "Solo la pantalla principal", "Solo la principal", "\u{E7F4}"),
+    (2, "Duplicar", "Duplicar", "\u{EBC6}"),
+    (4, "Extender", "Extender", "\u{E7F4}"),
+    (8, "Solo la segunda pantalla", "Solo la segunda", "\u{E7F4}"),
+];
+
 const TILES: [(Tile, &str, &str); 10] = [
     (Tile::Cast, "proyeccion", "Proyección"),
     (Tile::Night, "nocturna", "Luz nocturna"),
@@ -78,6 +86,10 @@ pub enum Id {
     App(usize),
     Light(usize),
     Tile(Tile),
+    /// Un reparto de pantallas de `SCREENS`.
+    Screens(usize),
+    /// Configuración de pantalla, debajo de los repartos.
+    Cast,
     Edit,
     Settings,
     Group(usize),
@@ -129,6 +141,9 @@ pub struct Quick {
     lights: Vec<Light>,
     projecting: bool,
     captions: bool,
+    /// Reparto de las pantallas, como en `Cmd::Project`, y si se está eligiendo.
+    screens: u32,
+    choosing: bool,
     power: &'static str,
     pub light_theme: bool,
     pub net: &'static str,
@@ -160,6 +175,8 @@ impl Quick {
             lights: Vec::new(),
             projecting: false,
             captions: false,
+            screens: 0,
+            choosing: false,
             power: "",
             light_theme: false,
             net: "",
@@ -184,6 +201,7 @@ impl Quick {
         self.tab = tab;
         self.mark = Tween::at(self.goal());
         (self.editing, self.outputs, self.mixer, self.scroll, self.drag, self.hover) = (false, false, false, 0.0, None, None);
+        self.choosing = false;
         self.at.clear();
         if self.control.is_none() {
             self.control = Some(Control::start(hwnd, msg));
@@ -240,7 +258,7 @@ impl Quick {
                     }
                 }
                 News::Lights(lights) => self.lights = lights,
-                News::Extras { projecting, captions } => (self.projecting, self.captions) = (projecting, captions),
+                News::Extras { projecting, captions, screens } => (self.projecting, self.captions, self.screens) = (projecting, captions, screens),
                 News::Power(name) => self.power = name,
                 News::Icons(list) => {
                     for (key, image) in list {
@@ -401,6 +419,16 @@ impl Quick {
             add(Id::Tile(*tile), [x, *y + dy, TILE.0, TILE.1]);
         }
         *y += tiles.len().div_ceil(2) as f32 * (TILE.1 + GAP);
+        if self.choosing && !self.editing && tiles.contains(&Tile::Cast) {
+            add(Id::Text("Pantallas"), [EDGE, *y, INNER, 24.0]);
+            *y += 26.0;
+            for (i, _) in SCREENS.iter().enumerate() {
+                add(Id::Screens(i), [EDGE + 10.0, *y, INNER - 10.0, 30.0]);
+                *y += 30.0;
+            }
+            add(Id::Cast, [EDGE + 10.0, *y, INNER - 10.0, 30.0]);
+            *y += 36.0;
+        }
     }
 
     fn notifications(&self, out: &mut Vec<Zone>, y: &mut f32) {
@@ -656,6 +684,19 @@ impl Quick {
                 self.audio.mic = Some(muted);
                 self.send(Cmd::Mic(muted));
             }
+            Id::Tile(Tile::Cast) => {
+                // El panel de Windows se quedaría encima del nuestro: se elige aquí
+                self.choosing = !self.choosing;
+            }
+            Id::Screens(i) => {
+                let how = SCREENS.get(i)?.0;
+                if how != self.screens {
+                    self.screens = how;
+                    self.send(Cmd::Project(how));
+                }
+                self.choosing = false;
+            }
+            Id::Cast => return Some(Act::Page("ms-settings:display")),
             Id::Tile(tile) => return Some(outside(tile)),
             Id::Edit => {
                 (self.editing, self.scroll) = (!self.editing, 0.0);
@@ -867,7 +908,10 @@ impl Quick {
 
     fn tile_look(&self, tile: Tile) -> (&'static str, &'static str, bool) {
         match tile {
-            Tile::Cast => ("\u{EBC6}", if self.projecting { "Proyectando" } else { "Sin proyectar" }, self.projecting),
+            Tile::Cast => {
+                let now = SCREENS.iter().find(|s| s.0 == self.screens).map_or("Elegir", |s| s.2);
+                ("\u{EBC6}", if self.projecting { "Proyectando" } else { now }, self.projecting || self.choosing)
+            }
             Tile::Night => ("\u{E708}", "Configurar", false),
             Tile::Captions => ("\u{E7F0}", if self.captions { "Activados" } else { "Desactivados" }, self.captions),
             Tile::Power => ("\u{E945}", self.power, false),
@@ -992,6 +1036,22 @@ impl Quick {
             Id::Outputs => {
                 let now = self.audio.outputs.iter().find(|o| o.current).map_or("Elegir por dónde suena", |o| o.name.as_str());
                 fold("\u{E7F5}", now, self.outputs);
+            }
+            Id::Screens(i) => {
+                button(7.0);
+                let Some((how, name, _, glyph)) = SCREENS.get(i) else { return };
+                let now = *how == self.screens;
+                let color = if now { p.accent } else { p.text };
+                pen.text(glyph, &f.small_glyph, [x, y, 28.0, h], color);
+                pen.text(name, &f.title, [x + 28.0, y, w - 56.0, h], color);
+                if now {
+                    pen.text("\u{E73E}", &f.small_glyph, [x + w - 28.0, y, 28.0, h], p.accent);
+                }
+            }
+            Id::Cast => {
+                button(7.0);
+                pen.text("\u{E713}", &f.small_glyph, [x, y, 28.0, h], p.muted);
+                pen.text("Más opciones de pantalla", &f.title, [x + 28.0, y, w - 36.0, h], p.muted);
             }
             Id::Output(i) => {
                 button(7.0);
@@ -1147,7 +1207,7 @@ fn spot(i: usize) -> [f32; 2] {
 /// A dónde lleva cada botón que Windows no deja cambiar desde otro programa.
 fn outside(tile: Tile) -> Act {
     match tile {
-        Tile::Cast => Act::Keys(&[VK_LWIN, VK_K]),
+        Tile::Cast => Act::Page("ms-settings:display"),
         Tile::Captions => Act::Keys(&[VK_LWIN, VK_LCONTROL, VK_L]),
         Tile::Night => Act::Page("ms-settings:nightlight"),
         Tile::Power => Act::Page("ms-settings:powersleep"),
@@ -1207,6 +1267,23 @@ fn wrap(text: &str, room: f32, most: usize, width: &dyn Fn(&str) -> f32) -> Line
 mod tests {
     use super::*;
     use crate::paneles::control::{Output, Voice};
+
+    #[test]
+    fn screens_are_chosen_here_and_not_in_windows_panel() {
+        let mut q = full();
+        q.screens = 4;
+        assert_eq!(q.activate(Id::Tile(Tile::Cast)), None);
+        let ids: Vec<Id> = q.zones().iter().map(|z| z.id).collect();
+        assert!((0..4).all(|i| ids.contains(&Id::Screens(i))) && ids.contains(&Id::Cast));
+        assert_eq!(q.activate(Id::Screens(1)), None);
+        assert_eq!(q.screens, 2);
+        assert!(!q.zones().iter().any(|z| matches!(z.id, Id::Screens(_))));
+        assert_eq!(q.tile_look(Tile::Cast).1, "Duplicar");
+        // Ningún botón abre ya un panel de Windows con un atajo
+        for (tile, _, _) in TILES {
+            assert!(!matches!(outside(tile), Act::Keys(k) if k.contains(&VK_K)));
+        }
+    }
 
     fn full() -> Quick {
         let mut q = Quick::new("");
