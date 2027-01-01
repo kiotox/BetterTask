@@ -4079,7 +4079,10 @@ impl State {
                 let Some(app) = self.model.get(id) else { return };
                 let active = unsafe { GetAncestor(self.active, GA_ROOTOWNER) };
                 // Al llamar las islas sobre un juego consta como activo, pero delante estamos nosotros
-                let is_active = self.summoned.is_none() && app.windows.iter().any(|h| *h == self.active || *h == active);
+                // Una minimizada puede constar como activa (el aviso de administrador en espera):
+                // pulsar la trae, no la vuelve a minimizar
+                let is_active = self.summoned.is_none()
+                    && app.windows.iter().any(|h| (*h == self.active || *h == active) && !unsafe { IsIconic(*h) }.as_bool());
                 match press(&app.windows, is_active) {
                     Press::Launch => self.launch(id),
                     Press::Minimize(one) => unsafe {
@@ -4698,7 +4701,10 @@ fn activate(hwnd: HWND) {
         // El aviso de administrador en espera es de un proceso del sistema: Windows no deja
         // restaurarlo desde fuera, y en primer plano pero minimizado no se abre. Así sí
         if IsIconic(hwnd).as_bool() && (crate::comun::util::class_name(hwnd) == UAC_WAITING || !ShowWindowAsync(hwnd, SW_RESTORE).as_bool()) {
+            // Lo mismo que lo abrió en el PC de la persona: primero en primer plano, y luego
+            // cambiar a ella, que sí la restaura
             front::nudge();
+            let _ = SetForegroundWindow(hwnd);
             SwitchToThisWindow(hwnd, true);
             return;
         }
