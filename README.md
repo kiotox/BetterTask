@@ -31,7 +31,7 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Ratón sobre una aplicación abierta | Vista previa de sus ventanas; clic en una para ir a ella, y en la X de arriba a la derecha para cerrarla |
 | Arrastrar una aplicación | La cambia de sitio, en los dos monitores. Esc o soltar lejos de la barra lo cancela |
 | Arrastrar una isla por cualquier parte que no sea una aplicación (Inicio, reproductor, monitor, reloj, bordes) | La lleva a cualquier punto de su pantalla o, con «En los bordes», al borde más cercano. Alt suelta el imán y Esc la devuelve a su sitio |
-| Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio |
+| Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio. En Windows 11 26H2, Win+E abre el de Windows |
 | Clic en Inicio, o tecla Windows | Menú de inicio propio |
 | Botón ▶ del reproductor | Reproduce o pausa |
 | Clic en el resto del reproductor | Tarjeta con anterior, pausa, siguiente, progreso y volumen de esa aplicación |
@@ -101,7 +101,7 @@ Para volver a los de Windows, desactiva **Configuración rápida propia** en la 
 
 ## Explorador de archivos (alfa)
 
-Lo abren la carpeta de la barra y Win+E. Va en un proceso aparte: si falla, la barra sigue. Sus ventanas salen bajo el icono de la carpeta, junto a las del Explorador de Windows. Si no puede arrancar, se abre el de Windows.
+Lo abren la carpeta de la barra y Win+E (en Windows 11 26H2, solo la carpeta). Va en un proceso aparte: si falla, la barra sigue. Sus ventanas salen bajo el icono de la carpeta, junto a las del Explorador de Windows. Si no puede arrancar, se abre el de Windows.
 
 - **Lateral**: Inicio, carpetas ancladas, Este equipo (se despliega, con el espacio de cada unidad) y Red, que solo se busca al abrirla.
 - **Ver**: iconos muy grandes, grandes, medianos o pequeños, lista, detalles, mosaicos y contenido. **Ordenar**: por nombre, fecha, tipo o tamaño, y agrupar por lo mismo; los grupos se pliegan. Cada carpeta recuerda lo suyo. Las columnas se ensanchan arrastrando su borde.
@@ -143,7 +143,7 @@ La tecla Windows se escucha sin gancho de teclado: Windows avisa después de cad
 
 ## Iniciar con Windows
 
-Clic derecho en un hueco → **Iniciar con Windows**. Pone o quita dos cosas con la ruta de este `.exe` (si mueves la carpeta, vuelve a activarlo): el valor `BetterTask` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` y la tarea programada `BetterTask`, solo para tu usuario y sin permisos de administrador. La tarea la abre nada más iniciar sesión, porque Windows puede tardar muchos segundos en atender ese valor; el valor queda de respaldo, y si las dos la abren, la segunda se cierra sola. También se puede desactivar en el Administrador de tareas → Aplicaciones de arranque: entonces la tarea tampoco la abre. Aun así, la barra de Windows puede verse un instante. Al arrancar espera hasta 90 segundos a que exista la barra original; si no aparece, no se abre y lo apunta en `BetterTask.log`.
+Se activa en la configuración, en **Comportamiento**: **Iniciar con Windows**. Pone o quita dos cosas con la ruta de este `.exe` (si mueves la carpeta, vuelve a activarlo): el valor `BetterTask` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` y la tarea programada `BetterTask`, solo para tu usuario y sin permisos de administrador. La tarea la abre nada más iniciar sesión, porque Windows puede tardar muchos segundos en atender ese valor; el valor queda de respaldo, y si las dos la abren, la segunda se cierra sola. También se puede desactivar en el Administrador de tareas → Aplicaciones de arranque: entonces la tarea tampoco la abre. Aun así, la barra de Windows puede verse un instante. Al arrancar espera hasta 90 segundos a que exista la barra original; si no aparece, no se abre y lo apunta en `BetterTask.log`.
 
 ## Si algo sale mal
 

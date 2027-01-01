@@ -1,8 +1,10 @@
 //! Volumen general, para el dibujo del icono de sonido de la barra. Windows avisa de cada
 //! cambio: no se pregunta cada cierto tiempo.
 
-/// Dibujo del altavoz según el volumen, de 0 a 1, y si está en silencio.
-pub fn glyph((level, muted): (f32, bool)) -> &'static str {
+/// Dibujo del altavoz según el volumen, de 0 a 1, y si está en silencio. Sin salida de audio, o
+/// si no se sabe, el de silencio: no se enseña un volumen que no hay.
+pub fn glyph(level: Option<(f32, bool)>) -> &'static str {
+    let (level, muted) = level.unwrap_or((0.0, true));
     match level {
         _ if muted => "\u{E74F}",
         v if v < 0.01 => "\u{E992}",
@@ -101,10 +103,10 @@ mod real {
             };
         }
 
-        /// Volumen y silencio; nada sin ninguna salida.
+        /// Volumen y silencio; nada sin ninguna salida o si no contesta.
         pub fn level(&self) -> Option<(f32, bool)> {
             let volume = self.output.as_ref()?;
-            unsafe { Some((volume.GetMasterVolumeLevelScalar().ok()?, volume.GetMute().is_ok_and(|m| m.as_bool()))) }
+            unsafe { Some((volume.GetMasterVolumeLevelScalar().ok()?, volume.GetMute().ok()?.as_bool())) }
         }
 
         fn leave(&mut self) {
@@ -152,7 +154,8 @@ mod tests {
 
     #[test]
     fn the_speaker_follows_the_volume() {
-        let all = [(0.0, false), (0.2, false), (0.5, false), (1.0, false), (1.0, true)].map(glyph);
+        let all = [(0.0, false), (0.2, false), (0.5, false), (1.0, false), (1.0, true)].map(|l| glyph(Some(l)));
         assert_eq!(all, ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}", "\u{E74F}"]);
+        assert_eq!(glyph(None), "\u{E74F}");
     }
 }

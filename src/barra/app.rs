@@ -1150,7 +1150,7 @@ impl State {
             quick_from: QUICK,
             sound: None,
             ear: None,
-            speaker: sound::glyph((1.0, false)),
+            speaker: sound::glyph(None),
             card_at: (0.0, 0.0),
             card: Card::new()?,
             perf: Perf::new(),
@@ -2896,14 +2896,18 @@ impl State {
     /// Termina el arrastre del icono de sonido.
     fn drop_sound(&mut self, place: Option<Group>, keep: bool) -> Result<()> {
         if keep {
+            let before = std::mem::replace(&mut self.config.sound, place);
+            if place != before && !self.config.save() {
+                // No duraría: se queda donde estaba, a la vista
+                crate::comun::util::log("no se puede guardar dónde va el icono de sonido");
+                self.config.sound = before;
+                self.show_sound(before);
+                return self.drop_sound(before, false);
+            }
             if place.is_none() && self.over_flyout(40.0) {
                 let ids: Vec<u32> = self.card.cells.iter().map(|c| c.tray).collect();
                 tray::commit_order(&ids);
                 order::save(&self.model.order, &tray::order());
-            }
-            if place != self.config.sound {
-                self.config.sound = place;
-                self.config.save();
             }
             self.show_sound(place);
         }
@@ -2928,8 +2932,7 @@ impl State {
         if self.ear.is_none() {
             self.ear = sound::Ear::new(CONTROLLER.get(), WM_SOUND);
         }
-        let Some(level) = self.ear.as_ref().and_then(sound::Ear::level) else { return };
-        let speaker = sound::glyph(level);
+        let speaker = sound::glyph(self.ear.as_ref().and_then(sound::Ear::level));
         if speaker != self.speaker {
             self.speaker = speaker;
             self.mark_item(SOUND);

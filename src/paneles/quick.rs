@@ -1022,7 +1022,7 @@ impl Quick {
             }
             Id::Mute => {
                 button(7.0);
-                pen.text(sound::glyph(self.audio.volume.unwrap_or_default()), &f.glyph, a, p.text);
+                pen.text(sound::glyph(Some(self.audio.volume.unwrap_or_default())), &f.glyph, a, p.text);
             }
             Id::Volume | Id::App(_) | Id::Light(_) => {
                 let (v, muted) = self.value(id).unwrap_or_default();

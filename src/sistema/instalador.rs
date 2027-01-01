@@ -202,9 +202,10 @@ fn put(folder: &Path, at_logon: bool) -> Result<bool, String> {
         bring_settings(old, folder);
     }
     register(folder, &exe).map_err(|e| format!("No se ha podido apuntar en Aplicaciones instaladas.\n\n{e}"))?;
-    // Sin acceso directo se puede usar igual
+    // Sin acceso directo se puede usar igual. Si ya hay uno con ese nombre, es el nuestro de
+    // antes, que ya vale, o de la persona
     for (name, arg, about) in SHORTCUTS {
-        if let Some(link) = shortcut(name) {
+        if let Some(link) = shortcut(name).filter(|l| !l.exists()) {
             let _ = make_link(&exe, arg, about, &link);
         }
     }
@@ -266,8 +267,10 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     }
     // Solo si ha quedado vacía
     let _ = std::fs::remove_dir(folder);
-    for link in SHORTCUTS.iter().filter_map(|s| shortcut(s.0)) {
-        let _ = std::fs::remove_file(link);
+    for (name, arg, _) in SHORTCUTS {
+        if let Some(link) = shortcut(name).filter(|l| leads_to(l, &exe, arg)) {
+            let _ = std::fs::remove_file(link);
+        }
     }
     let key = wide(UNINSTALL);
     unsafe {
@@ -423,6 +426,14 @@ fn make_link(exe: &Path, arg: &str, about: &str, link: &Path) -> windows::core::
     }
 }
 
+/// Si el acceso directo es el que pone `make_link`, y no uno con su nombre que abre otra cosa.
+fn leads_to(link: &Path, exe: &Path, arg: &str) -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        winlist::read_link(link).is_some_and(|(app, args)| same(Path::new(&app.exe), exe) && args.trim() == arg)
+    }
+}
+
 fn complain(why: &str) -> i32 {
     eprintln!("{why}");
     FAILED
@@ -557,6 +568,23 @@ mod tests {
             assert!(is_installer(Path::new(name)), "{name}");
         }
         assert!(!is_installer(Path::new(r"C:\Instalador\BetterTask.exe")) && !is_installer(Path::new(guard::GUARD)));
+    }
+
+    #[test]
+    fn only_our_shortcut_is_ours() {
+        let base = std::env::temp_dir().join(format!("BetterTask-prueba-accesos-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let (link, exe) = (base.join("Configuración de BetterTask.lnk"), base.join("BetterTask.exe"));
+        // Al desinstalar, el programa ya no está cuando se mira
+        for (name, arg, about) in SHORTCUTS {
+            make_link(&exe, arg, about, &link).unwrap();
+            assert!(leads_to(&link, &exe, arg), "{name}");
+            assert!(!leads_to(&link, &exe, "--otra"));
+            assert!(!leads_to(&link, &base.join("otra").join("BetterTask.exe"), arg));
+        }
+        std::fs::write(&link, "no es un acceso directo").unwrap();
+        assert!(!leads_to(&link, &exe, "") && !leads_to(&base.join("no hay.lnk"), &exe, ""));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

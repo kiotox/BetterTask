@@ -620,7 +620,7 @@ fn link_name(path: &Path) -> String {
 }
 
 /// A qué aplicación lleva un acceso directo, y con qué argumentos.
-unsafe fn read_link(path: &Path) -> Option<(AppKey, String)> {
+pub unsafe fn read_link(path: &Path) -> Option<(AppKey, String)> {
     let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
     link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(path), STGM_READ).ok()?;
     let mut buf = [0u16; 1024];
