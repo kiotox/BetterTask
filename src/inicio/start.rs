@@ -1038,7 +1038,7 @@ impl Start {
     pub fn paint(&mut self, gfx: &Gfx, p: &Palette) {
         let (Some(surface), Some(fonts)) = (&self.surface, &self.fonts) else { return };
         if std::mem::take(&mut self.dirty) {
-            gfx.on(surface, p.back, || self.draw(gfx, p, fonts));
+            gfx.on(surface, p, self.scale, || self.draw(gfx, p, fonts));
             crate::paneles::card::style_border(self.hwnd, p);
             self.stale = true;
         }

@@ -29,6 +29,21 @@ pub struct Rect {
     pub bottom: f32,
 }
 
+/// Superficie con degradado, borde y reflejo. Los colores, sin premultiplicar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skin {
+    pub top: Color,
+    pub bottom: Color,
+    pub rim_top: Color,
+    pub rim_bottom: Color,
+    /// Reflejo blanco en la parte de arriba, de 0 a 1.
+    pub shine: f32,
+    /// Grano fijo, de 0 a 1.
+    pub grain: f32,
+    /// Grosor del borde.
+    pub edge: f32,
+}
+
 /// Imagen con alfa premultiplicado, BGRA.
 #[derive(Clone)]
 pub struct Bitmap(Rc<Pixels>);
@@ -243,6 +258,67 @@ impl Painter {
                 middle.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&px));
             } else if px[3] > 0 {
                 middle.chunks_exact_mut(4).for_each(|p| over(p, px));
+            }
+        }
+    }
+
+    /// Rectángulo redondeado con esa superficie. Sustituye lo que hubiera debajo, también la
+    /// transparencia: una superficie translúcida no lleva detrás ni la sombra ni el borde.
+    pub fn panel(&self, r: &Rect, radius: f32, skin: &Skin) {
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+        let area = self.bounds(r);
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let blend = |a: Color, b: Color, t: f32| Color {
+            r: mix(a.r, b.r, t),
+            g: mix(a.g, b.g, t),
+            b: mix(a.b, b.b, t),
+            a: mix(a.a, b.a, t),
+        };
+        for y in area.top..area.bottom {
+            let cy = y as f32 + 0.5;
+            let down = ((cy - r.top) / h).clamp(0.0, 1.0);
+            let mut fill = blend(skin.top, skin.bottom, down);
+            // El reflejo se apaga antes de la mitad
+            let glow = skin.shine * (1.0 - down / 0.45).max(0.0).powi(2);
+            fill = Color { r: mix(fill.r, 1.0, glow), g: mix(fill.g, 1.0, glow), b: mix(fill.b, 1.0, glow), a: fill.a };
+            let rim = blend(skin.rim_top, skin.rim_bottom, down);
+            // El borde va encima del relleno
+            let a = rim.a + fill.a * (1.0 - rim.a);
+            let on = |over: f32, under: f32| if a > 0.0 { (over * rim.a + under * fill.a * (1.0 - rim.a)) / a } else { 0.0 };
+            let line = Color { r: on(rim.r, fill.r), g: on(rim.g, fill.g), b: on(rim.b, fill.b), a };
+            let row = self.row(y, area.left, area.right);
+            for (x, p) in (area.left..area.right).zip(row.chunks_exact_mut(4)) {
+                let cx = x as f32 + 0.5;
+                let dx = (r.left - cx).max(cx - r.right) + radius;
+                let dy = (r.top - cy).max(cy - r.bottom) + radius;
+                let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+                // En los lados rectos, la parte del píxel; en las esquinas, la distancia
+                let cover = if dx > 0.0 && dy > 0.0 {
+                    (0.5 - d).clamp(0.0, 1.0)
+                } else {
+                    overlap(x, r.left, r.right) * overlap(y, r.top, r.bottom)
+                };
+                if cover <= 0.0 {
+                    continue;
+                }
+                let inner = (-d - skin.edge + 0.5).clamp(0.0, 1.0);
+                let mut c = blend(line, fill, inner);
+                if skin.grain > 0.0 {
+                    // Depende solo del sitio: al repintar una parte no cambia
+                    let n = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+                    let n = n.wrapping_mul(n >> 15 | 1);
+                    let g = ((n >> 24) as f32 / 255.0 - 0.5) * 2.0 * skin.grain;
+                    c = Color { r: c.r + g, g: c.g + g, b: c.b + g, a: c.a };
+                }
+                let src = premultiply(c, cover);
+                let keep = (255.0 * (1.0 - cover)).round() as u32;
+                for (to, from) in p.iter_mut().zip(src) {
+                    *to = (from as u32 + (*to as u32 * keep + 127) / 255).min(255) as u8;
+                }
             }
         }
     }
@@ -614,6 +690,30 @@ mod tests {
         assert_eq!((alpha(&px, 20, 2, 2), alpha(&px, 20, 10, 2), alpha(&px, 20, 10, 7)), (0, 255, 255));
         let area: f32 = px.chunks(4).map(|p| p[3] as f32 / 255.0).sum();
         assert!((area - (160.0 - 25.0 * (4.0 - std::f32::consts::PI))).abs() < 1.0, "{area}");
+    }
+
+    #[test]
+    fn a_panel_replaces_what_is_under_it_and_stays_premultiplied() {
+        let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let half = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 };
+        let skin = Skin { top: half, bottom: half, rim_top: Color::default(), rim_bottom: Color::default(), shine: 0.0, grain: 0.05, edge: 1.0 };
+        let r = Rect { left: 2.0, top: 2.0, right: 22.0, bottom: 14.0 };
+        let px = canvas(24, 16, |p| {
+            p.clear(black);
+            p.panel(&r, 5.0, &skin);
+        });
+        // Dentro queda translúcido aunque debajo hubiera negro opaco
+        assert_eq!(alpha(&px, 24, 12, 8), 128);
+        // Fuera y en las esquinas recortadas sigue lo de antes
+        assert_eq!((alpha(&px, 24, 0, 0), alpha(&px, 24, 2, 2)), (255, 255));
+        assert!(px.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        // Repintar solo una parte da lo mismo: el grano no se mueve
+        let part = canvas(24, 16, |p| {
+            p.clear(black);
+            p.panel(&r, 5.0, &skin);
+            p.within(&Rect { left: 8.0, top: 0.0, right: 16.0, bottom: 16.0 }, || p.panel(&r, 5.0, &skin));
+        });
+        assert_eq!(px, part);
     }
 
     #[test]

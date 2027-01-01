@@ -1,6 +1,8 @@
-//! Preferencias propias (un .ini junto al .exe) y colores del tema.
+//! Preferencias propias (un .ini junto al .exe) y el tema de Windows.
 
 use crate::comun::paint::Color;
+use crate::comun::theme::{self, Appearance, PaletteId, Style, INTENSITIES, OPACITIES};
+pub use crate::comun::theme::{rgba, Palette};
 use crate::barra::places::{self, Group};
 
 use crate::comun::util::{beside_exe, reg_dword};
@@ -57,6 +59,8 @@ pub struct Config {
     pub quick: bool,
     /// Orden de sus botones; con un guion delante, los escondidos.
     pub tiles: String,
+    /// Paleta y estilo visual.
+    pub look: Appearance,
 }
 
 impl Default for Config {
@@ -86,6 +90,7 @@ impl Default for Config {
             games: true,
             quick: true,
             tiles: String::new(),
+            look: Appearance::default(),
         }
     }
 }
@@ -142,6 +147,12 @@ impl Config {
                 "juegos" => c.games = on,
                 "rapida" => c.quick = on,
                 "rapida_orden" => c.tiles = value.into(),
+                "paleta" => c.look.palette = PaletteId::named(value),
+                "estilo" => c.look.style = Style::named(value),
+                "paleta_fondo" => c.look.back = theme::hex(value).unwrap_or(Appearance::default().back),
+                "paleta_acento" => c.look.accent = theme::hex(value).unwrap_or(Appearance::default().accent),
+                "paleta_intensidad" => c.look.intensity = theme::snap(value, INTENSITIES, Appearance::default().intensity),
+                "paleta_opacidad" => c.look.opacity = theme::snap(value, OPACITIES, Appearance::default().opacity),
                 _ => {}
             }
         }
@@ -162,7 +173,7 @@ impl Config {
         };
         let b = |on: bool| if on { "si" } else { "no" };
         format!(
-            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nsonido={}\nwin_e={}\njuegos={}\nrapida={}\nrapida_orden={}\n",
+            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nsonido={}\nwin_e={}\njuegos={}\nrapida={}\nrapida_orden={}\npaleta={}\nestilo={}\npaleta_fondo=#{:06x}\npaleta_acento=#{:06x}\npaleta_intensidad={}\npaleta_opacidad={}\n",
             b(self.previews), b(self.autohide), b(self.floating), b(self.monitor),
             b(self.tray), b(self.network), b(self.speed), b(self.player), b(self.islands),
             if self.small { "pequeno" } else { "normal" }, b(self.locked), b(self.start), b(self.files),
@@ -171,6 +182,8 @@ impl Config {
             if self.docked { "bordes" } else { "libre" }, self.power.map_or("inicio", places::name),
             self.sound.map_or("desplegable", places::name), b(self.win_e), b(self.games),
             b(self.quick), self.tiles,
+            self.look.palette.key(), self.look.style.key(), self.look.back, self.look.accent,
+            self.look.intensity, self.look.opacity,
         )
     }
 
@@ -196,51 +209,6 @@ impl ThemeMode {
             Self::Light => true,
             Self::Dark => false,
             Self::Auto => reg_dword(PERSONALIZE, "SystemUsesLightTheme") == Some(1),
-        }
-    }
-}
-
-pub fn rgba(hex: u32, a: f32) -> Color {
-    Color {
-        r: ((hex >> 16) & 0xff) as f32 / 255.0,
-        g: ((hex >> 8) & 0xff) as f32 / 255.0,
-        b: (hex & 0xff) as f32 / 255.0,
-        a,
-    }
-}
-
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let l = |x: f32, y: f32| x + (y - x) * t;
-    Color { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }
-}
-
-pub struct Palette {
-    pub back: Color,
-    pub line: Color,
-    pub text: Color,
-    pub muted: Color,
-    pub hover: Color,
-    pub accent: Color,
-    /// Opacidad de la sombra de la barra flotante.
-    pub shadow: f32,
-}
-
-impl Palette {
-    /// `t` va de 0 (oscuro) a 1 (claro); los valores intermedios son la transición.
-    pub fn at(t: f32, accent: Color, floating: bool) -> Self {
-        let (line, accent) = if floating {
-            (mix(rgba(0x2C2C31, 1.0), rgba(0xDCDCE0, 1.0), t), mix(rgba(0x4CC2FF, 1.0), rgba(0x0067C0, 1.0), t))
-        } else {
-            (mix(rgba(0xFFFFFF, 0.07), rgba(0x000000, 0.08), t), accent)
-        };
-        Self {
-            back: mix(rgba(0x18181B, 1.0), rgba(0xF4F4F6, 1.0), t),
-            line,
-            text: mix(rgba(0xF2F2F4, 1.0), rgba(0x1B1B1F, 1.0), t),
-            muted: mix(rgba(0xA0A0A8, 1.0), rgba(0x63636B, 1.0), t),
-            hover: mix(rgba(0xFFFFFF, 0.09), rgba(0x000000, 0.07), t),
-            accent,
-            shadow: 0.34 + (0.16 - 0.34) * t,
         }
     }
 }
@@ -300,6 +268,18 @@ mod tests {
         c.read("red=no");
         assert_eq!(c, Config { network: false, ..Config::parse("tema=claro\nislas=no\n") });
         assert_eq!((c.value("red").as_str(), c.value("islas").as_str(), c.value("nada").as_str()), ("no", "no", ""));
+    }
+
+    #[test]
+    fn appearance_is_kept_and_old_files_keep_today_s_look() {
+        // Un .ini de la 0.18.2, sin nada de aspecto
+        assert_eq!(Config::parse("tema=oscuro\nrapida=si\n").look, Appearance::default());
+        let look = Appearance { palette: PaletteId::Custom, style: Style::Glass, back: 0x0a0b0c, accent: 0xfefdfc, intensity: 40, opacity: 85 };
+        let c = Config { look, ..Config::parse("") };
+        assert_eq!(Config::parse(&c.text()), c);
+        assert_eq!(c.value("paleta_fondo"), "#0a0b0c");
+        let bad = Config::parse("paleta=rosa\nestilo=3d\npaleta_fondo=rojo\npaleta_acento=#12\npaleta_intensidad=900\npaleta_opacidad=0\n");
+        assert_eq!(bad.look, Appearance { intensity: 100, opacity: 70, ..Appearance::default() });
     }
 
     #[test]

@@ -60,6 +60,7 @@ use crate::barra::sound;
 use crate::inicio::start::{Act, Start, What, START_CLASS};
 use crate::ajustes;
 use crate::comun::settings::{accent, centered, Config, Palette, ThemeMode};
+use crate::comun::theme::System;
 use crate::sistema::taskbar;
 use crate::barra::tray::{self, Click};
 use crate::comun::util::{class_name, from_wide, log, wide};
@@ -889,8 +890,8 @@ struct Edge {
     hwnd: HWND,
     /// Ventana de la primera de esas islas.
     lead: HWND,
-    /// Lo último que se pintó: dónde, intensidad, aviso y tema.
-    shown: Option<(View, f32, bool, f32)>,
+    /// Lo último que se pintó: dónde, intensidad, aviso, tema y cambios de colores.
+    shown: Option<(View, f32, bool, f32, u32)>,
 }
 
 /// Una isla cogida, que quizá se esté arrastrando.
@@ -1024,6 +1025,10 @@ struct State {
     light: bool,
     theme: f32,
     accent: crate::comun::paint::Color,
+    /// Transparencia y alto contraste de Windows.
+    system: System,
+    /// Cuenta los cambios de colores, para saber qué franjas hay que repintar.
+    restyled: u32,
     centered: bool,
     animate: bool,
     active: HWND,
@@ -1180,6 +1185,8 @@ impl State {
             light,
             theme: if light { 1.0 } else { 0.0 },
             accent: accent(),
+            system: System::read(),
+            restyled: 0,
             centered: centered(),
             animate: animations_enabled(),
             active: HWND::default(),
@@ -1288,7 +1295,7 @@ impl State {
         if !self.card.dirty {
             self.card.present(false);
         }
-        let palette = Palette::at(self.theme, self.accent, self.config.floating);
+        let palette = self.palette(self.theme);
         let look = look(&self.config);
         let mut lost = false;
         for bar in &mut self.bars {
@@ -1364,7 +1371,7 @@ impl State {
                 // la barra: con el fondo contrario, los iconos blancos o negros no se verían.
                 let palette = if self.card.kind == Some(Kind::Tray) && self.config.theme != ThemeMode::Auto {
                     let theme = if ThemeMode::Auto.is_light() { 1.0 } else { 0.0 };
-                    Palette::at(theme, self.accent, self.config.floating)
+                    self.palette(theme)
                 } else {
                     palette
                 };
@@ -1378,6 +1385,18 @@ impl State {
             self.later(T_REBUILD, 1000);
         }
         Ok(())
+    }
+
+    fn palette(&self, theme: f32) -> Palette {
+        Palette::new(theme, self.accent, self.config.floating, &self.config.look, &self.system)
+    }
+
+    /// Han cambiado los colores: se repinta todo lo que esté a la vista, sin rehacer nada.
+    fn restyle(&mut self) {
+        self.bars.iter_mut().for_each(Bar::mark_all);
+        self.card.dirty |= self.card.kind.is_some();
+        self.start.recolor();
+        self.restyled = self.restyled.wrapping_add(1);
     }
 
     fn later(&self, timer: usize, ms: u32) {
@@ -2442,7 +2461,7 @@ impl State {
             let view = View { at: POINT { x, y }, size, from: POINT::default(), alpha: 255 };
             let strength = mates().map(|b| (b.hide.value() * 2.0 - 1.0).max(0.0)).fold(0.0, f32::max);
             let attention = attention && mates().any(|b| b.group == Group::Apps || b.group == Group::Whole);
-            let now = Some((view, strength, attention, self.theme));
+            let now = Some((view, strength, attention, self.theme, self.restyled));
             let index = match known {
                 Some(i) => i,
                 None => {
@@ -4194,9 +4213,11 @@ impl State {
                 style_tooltip(bar.tooltip, light);
             }
         }
-        if new_accent != self.accent {
-            self.accent = new_accent;
-            self.bars.iter_mut().for_each(Bar::mark_all);
+        // Transparencia y alto contraste se cambian en Windows con la barra abierta
+        let system = System::read();
+        if new_accent != self.accent || system != self.system {
+            (self.accent, self.system) = (new_accent, system);
+            self.restyle();
         }
         self.animate = animations_enabled();
         for bar in &mut self.bars {
@@ -4419,8 +4440,12 @@ impl State {
         let win_e = files || old.win_e != new.win_e;
         let quick = old.quick != new.quick;
 
+        let restyle = old.look != new.look;
         if old.theme != new.theme {
             self.reload_settings();
+        }
+        if restyle {
+            self.restyle();
         }
         if start || power {
             self.close_start(false);

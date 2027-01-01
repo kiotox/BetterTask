@@ -2,6 +2,7 @@
 //! basta con que exista en `Config` y con una línea aquí.
 
 use crate::comun::settings::Config;
+use crate::comun::theme::PaletteId;
 
 pub struct Section {
     pub name: &'static str,
@@ -28,10 +29,22 @@ pub enum Kind {
     Place,
     /// Iniciar con Windows: no está en el .ini, sino en Windows.
     Startup,
+    /// La barra en pequeño con lo elegido; no se toca.
+    Preview,
+    /// Muestras de las paletas.
+    Palettes,
+    /// Un color que se elige en el cuadro de Windows.
+    Color,
+    /// Vuelve al aspecto de fábrica.
+    Restore,
 }
 
 /// Lo que Windows sabe y el .ini no.
 pub const STARTUP: &str = "iniciar";
+pub const RESTORE: &str = "restaurar";
+
+/// Lo que escribe «Restaurar aspecto»: el de fábrica, sin tocar el tema.
+pub const DEFAULT_LOOK: &str = "paleta=actual\nestilo=clasico\npaleta_fondo=#2b3a67\npaleta_acento=#4cc2ff\npaleta_intensidad=70\npaleta_opacidad=100";
 
 const fn row(key: &'static str, title: &'static str, note: &'static str, kind: Kind, needs: Option<&'static str>) -> Row {
     Row { key, title, note, kind, needs }
@@ -43,11 +56,19 @@ pub const SECTIONS: [Section; 4] = [
     Section {
         name: "Aspecto",
         rows: &[
+            row("", "Vista previa", "", Preview, None),
             row("tema", "Tema", "", Choice(&[("auto", "Como Windows"), ("claro", "Claro"), ("oscuro", "Oscuro")]), None),
+            row("paleta", "Paleta", "", Palettes, None),
+            row("paleta_fondo", "Color de fondo", "Se aclara u oscurece según el tema", Color, None),
+            row("paleta_acento", "Color de acento", "", Color, None),
+            row("paleta_intensidad", "Intensidad del color", "", Choice(&[("40", "40 %"), ("70", "70 %"), ("100", "100 %")]), None),
+            row("paleta_opacidad", "Opacidad", "", Choice(&[("70", "70 %"), ("85", "85 %"), ("100", "100 %")]), None),
+            row("estilo", "Estilo visual", "", Choice(&[("clasico", "Clásico"), ("acrilico", "Acrílico"), ("liquid", "Liquid Glass")]), None),
             row("tamano", "Tamaño", "", Choice(&[("pequeno", "Pequeña"), ("normal", "Normal")]), None),
             row("flotante", "Barra flotante", "Separada del borde de la pantalla", Switch, None),
             row("islas", "Islas", "La barra se reparte en tres partes", Switch, Some("flotante")),
             row("pantalla", "Pantalla", "Dónde sale la barra", Screen, None),
+            row(RESTORE, "Restaurar aspecto", "Paleta Actual y estilo Clásico", Restore, None),
         ],
     },
     Section {
@@ -83,6 +104,12 @@ pub const SECTIONS: [Section; 4] = [
         ],
     },
 ];
+
+/// Las filas de un apartado que se enseñan ahora.
+pub fn shown(section: usize, config: &Config) -> Vec<&'static Row> {
+    let custom = config.look.palette == PaletteId::Custom;
+    SECTIONS[section].rows.iter().filter(|r| custom || !r.key.starts_with("paleta_")).collect()
+}
 
 /// El nombre de una opción, para decir de cuál depende otra.
 pub fn title(key: &str) -> &'static str {
@@ -128,13 +155,15 @@ mod tests {
     /// Un nombre mal escrito aquí dejaría una opción que no hace nada.
     #[test]
     fn every_row_changes_something_and_comes_back() {
-        for r in rows().filter(|r| r.kind != Startup) {
+        for r in rows().filter(|r| !matches!(r.kind, Startup | Preview | Restore)) {
             let values: Vec<String> = match r.kind {
                 Switch => ["si", "no"].map(String::from).into(),
                 Choice(list) => list.iter().map(|v| v.0.to_string()).collect(),
                 Screen => ["todas", r"\\?\DISPLAY#A=1"].map(String::from).into(),
                 Place => places(r.key, &Config::default()).into_iter().map(|p| p.0).collect(),
-                Startup => unreachable!(),
+                Palettes => PaletteId::ALL.map(|p| p.key().to_string()).into(),
+                Color => ["#000000", "#a1b2c3"].map(String::from).into(),
+                Startup | Preview | Restore => unreachable!(),
             };
             for v in values {
                 let mut c = Config::default();
@@ -154,6 +183,24 @@ mod tests {
             c.read(&format!("{key}=no"));
             assert!(!r.usable(&c));
         }
+    }
+
+    #[test]
+    fn restoring_gives_back_the_factory_look() {
+        let mut c = Config::default();
+        c.read("tema=claro\npaleta=personalizada\nestilo=liquid\npaleta_fondo=#000000\npaleta_opacidad=70");
+        c.read(DEFAULT_LOOK);
+        assert_eq!(c.look, Config::default().look);
+        assert_eq!(c.value("tema"), "claro");
+    }
+
+    #[test]
+    fn colour_options_only_show_with_the_custom_palette() {
+        let mut c = Config::default();
+        let keys = |c: &Config| shown(0, c).iter().map(|r| r.key).filter(|k| k.starts_with("paleta_")).count();
+        assert_eq!(keys(&c), 0);
+        c.read("paleta=personalizada");
+        assert_eq!(keys(&c), 4);
     }
 
     #[test]

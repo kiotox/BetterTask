@@ -339,6 +339,7 @@ impl Gfx {
         let height = bottom - top;
 
         if scene.floating {
+            // Bajo un cristal la sombra no puede verse: la superficie sustituye lo que tape
             self.shadow([left, top, right, bottom], scene.corner, s, p.shadow);
             let edge = s.round().max(1.0);
             // Lanzar el ratón contra el borde de la pantalla también acierta en la barra
@@ -351,10 +352,15 @@ impl Gfx {
                 Some(Side::Right) => self.target.fill(&rect(right, top, right + far, bottom), &brush),
                 None => {}
             }
-            brush.set(p.line);
-            self.pill(left, top, right, bottom, scene.corner * s, &brush);
-            brush.set(p.back);
-            self.pill(left + edge, top + edge, right - edge, bottom - edge, scene.corner * s - edge, &brush);
+            match &p.material {
+                Some(m) => self.target.panel(&rect(left, top, right, bottom), scene.corner * s, &m.skin(edge, false)),
+                None => {
+                    brush.set(p.line);
+                    self.pill(left, top, right, bottom, scene.corner * s, &brush);
+                    brush.set(p.back);
+                    self.pill(left + edge, top + edge, right - edge, bottom - edge, scene.corner * s - edge, &brush);
+                }
+            }
             let status = scene.items.iter().filter(|i| i.shown && !i.grows()).map(|i| i.x).fold(f32::MAX, f32::min);
             if scene.whole && status < right {
                 brush.set(p.line);
@@ -362,8 +368,13 @@ impl Gfx {
                 self.target.fill(&rect(x, top + inset, x + edge, bottom - inset), &brush);
             }
         } else {
-            brush.set(p.back);
-            self.target.fill(&rect(left, top, right, bottom), &brush);
+            match &p.material {
+                Some(m) => self.target.panel(&rect(left, top, right, bottom), 0.0, &m.skin(s.round().max(1.0), false)),
+                None => {
+                    brush.set(p.back);
+                    self.target.fill(&rect(left, top, right, bottom), &brush);
+                }
+            }
             brush.set(p.line);
             self.target.fill(&rect(left, top, right, top + s.round().max(1.0)), &brush);
         }
@@ -567,14 +578,24 @@ impl Gfx {
         self.target.shadow(&rect(l, t + drop, r, b + drop), corner * s, drop.ceil(), reach, strength);
     }
 
-    /// Pinta un búfer entero con `paint`, sobre ese fondo.
-    pub fn on(&self, surface: &Surface, back: Color, paint: impl FnOnce()) {
+    /// El fondo de un panel: liso o con el material elegido. Son ventanas opacas: se ve el
+    /// degradado y el brillo, no lo que hay detrás.
+    fn backdrop(&self, p: &Palette, size: (i32, i32), s: f32) {
+        self.target.clear(p.back);
+        if let Some(m) = &p.material {
+            let all = rect(0.0, 0.0, size.0 as f32, size.1 as f32);
+            self.target.panel(&all, 8.0 * s, &m.skin(s.round().max(1.0), true));
+        }
+    }
+
+    /// Pinta un búfer entero con `paint`, sobre el fondo de esa paleta.
+    pub fn on(&self, surface: &Surface, p: &Palette, s: f32, paint: impl FnOnce()) {
         let area = RECT { left: 0, top: 0, right: surface.size.0, bottom: surface.size.1 };
         unsafe {
             let _ = GdiFlush();
             self.target.begin(surface.bits, surface.size.0, surface.size.1, area);
         }
-        self.target.clear(back);
+        self.backdrop(p, surface.size, s);
         paint();
         self.target.end();
     }
@@ -620,15 +641,15 @@ impl Gfx {
     ) -> Result<()> {
         let Some(surface) = &card.surface else { return Ok(()) };
         if card.kind == Some(Kind::Calendar) {
-            self.on(surface, p.back, || calendar.draw(self, card.hover, card.scale, p, fonts));
+            self.on(surface, p, card.scale, || calendar.draw(self, card.hover, card.scale, p, fonts));
             return Ok(());
         }
         if card.kind == Some(Kind::Quick) {
-            self.on(surface, p.back, || quick.draw(self, card.scale, p, fonts));
+            self.on(surface, p, card.scale, || quick.draw(self, card.scale, p, fonts));
             return Ok(());
         }
         if card.kind == Some(Kind::Power) {
-            self.on(surface, p.back, || self.power(card, p, fonts));
+            self.on(surface, p, card.scale, || self.power(card, p, fonts));
             return Ok(());
         }
         let s = card.scale;
@@ -637,7 +658,7 @@ impl Gfx {
             let area = RECT { left: 0, top: 0, right: surface.size.0, bottom: surface.size.1 };
             let _ = GdiFlush();
             self.target.begin(surface.bits, surface.size.0, surface.size.1, area);
-            self.target.clear(p.back);
+            self.backdrop(p, surface.size, s);
             {
                 let brush = Brush::new(p.text);
                 let mut left = pad + 6.0 * s;

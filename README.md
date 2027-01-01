@@ -53,6 +53,9 @@ Se abre con clic derecho en un hueco de la barra → **Configuración de BetterT
 Vienen todas las opciones activadas, salvo «Bloquear posición». Las islas vienen libres y el encendido, en el menú de inicio.
 
 - **Tema**: como Windows, claro u oscuro.
+- **Paleta**: Actual (la de siempre), Graphite, Arctic, Ocean, Aurora, Amber o Personalizada (color de fondo, acento, intensidad y opacidad). El texto se mantiene legible con cualquiera; con alto contraste mandan los colores de Windows.
+- **Estilo visual**: Clásico, Acrílico o Liquid Glass. Los dos últimos imitan el cristal con transparencia, degradado y brillo, **sin desenfocar** lo de detrás; los paneles son opacos. Con los efectos de transparencia de Windows quitados se pintan sólidos.
+- **Restaurar aspecto**: vuelve a la paleta Actual y al estilo Clásico.
 - **Pantalla**: en todas, o solo en la que se elija por su nombre. En las demás no hay islas ni zona sensible, y la barra original sigue oculta. La barra enseña siempre las ventanas de todas las pantallas. Si se desconecta la elegida, pasa a la principal y vuelve con ella.
 
 - **Tamaño**: pequeña (44 puntos de alto, 40 la clásica) o normal (56 y 48).
@@ -197,6 +200,6 @@ El resultado queda en `target\x86_64-pc-windows-gnullvm\release\BetterTask.exe`.
   - `winkey.rs`, `wine.rs`: la tecla Windows y Win+E.
   - `front.rs`: traer una ventana delante.
   - `helper.rs`: ayudante de un instante que pregunta al shell de Windows, para que no deje su memoria en la barra.
-- `comun\`: lo que comparten la barra y el explorador: el pintor, propio y por software (`paint.rs`; el texto lo forma DirectWrite), los iconos (`icons.rs`), las opciones, el tema y los colores (`settings.rs`) y utilidades (`util.rs`).
+- `comun\`: lo que comparten la barra y el explorador: el pintor, propio y por software (`paint.rs`; el texto lo forma DirectWrite), los iconos (`icons.rs`), las opciones y el tema (`settings.rs`), las paletas y los estilos (`theme.rs`) y utilidades (`util.rs`).
 
 `build.rs` graba en el `.exe` la versión de `Cargo.toml` y el icono de `recursos\`.

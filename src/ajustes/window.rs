@@ -10,6 +10,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -19,7 +20,8 @@ use super::rows::{self, Kind, Row, SECTIONS};
 use crate::barra::app::style_menus;
 use crate::barra::screens;
 use crate::comun::paint::{Brush, Color, Painter, Rect};
-use crate::comun::settings::{Config, Palette};
+use crate::comun::settings::{accent, rgba, Config, Palette};
+use crate::comun::theme::{Appearance, PaletteId, System};
 use crate::sistema::{guard, startup};
 
 // Medidas, en puntos
@@ -157,8 +159,8 @@ fn blend(under: Color, over: Color) -> Color {
 }
 
 impl App {
-    fn rows(&self) -> &'static [Row] {
-        SECTIONS[self.section].rows
+    fn rows(&self) -> Vec<&'static Row> {
+        rows::shown(self.section, &self.config)
     }
 
     fn client(&self) -> (f32, f32) {
@@ -193,6 +195,7 @@ impl App {
     fn on(&self, row: &Row) -> bool {
         match row.kind {
             Kind::Startup => self.startup,
+            Kind::Preview | Kind::Restore | Kind::Palettes | Kind::Color => false,
             // Lo que no sirve de nada ahora se ve apagado, pero recuerda cómo estaba
             _ => row.usable(&self.config) && self.config.value(row.key) != "no",
         }
@@ -243,11 +246,14 @@ impl App {
     fn draw(&self, w: f32, h: f32) -> Vec<(Rect, Hit)> {
         let s = self.s;
         let light = self.config.theme.is_light();
-        let p = Palette::at(if light { 1.0 } else { 0.0 }, Color::default(), true);
+        let system = System::read();
+        let p = Palette::new(if light { 1.0 } else { 0.0 }, accent(), true, &self.config.look, &system);
         let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-        let card = blend(p.back, fade(white, if light { 0.75 } else { 0.045 }));
+        // Con alto contraste no se aclara nada: mandan los colores de Windows, sea cual sea el tema
+        let high = system.contrast.is_some();
+        let card = if high { p.back } else { blend(p.back, fade(white, if light { 0.75 } else { 0.045 })) };
         // Sobre el color de énfasis, claro en el tema oscuro, se lee mejor el fondo
-        let on_accent = if light { white } else { p.back };
+        let on_accent = if light && !high { white } else { p.back };
         let mut hits = Vec::new();
         self.painter.clear(p.back);
 
@@ -275,21 +281,32 @@ impl App {
         self.painter.within(&view, || {
             let top = -self.scroll;
             self.write(SECTIONS[self.section].name, &self.fonts.head, boxed(left, top + 18.0 * s, right - left, 36.0 * s), p.text);
-            for (i, row) in self.rows().iter().enumerate() {
+            for (i, row) in self.rows().into_iter().enumerate() {
                 let r = boxed(left, top + (HEAD + i as f32 * (ROW + GAP)) * s, right - left, ROW * s);
                 let usable = row.usable(&self.config);
                 let strength = if usable { 1.0 } else { 0.45 };
                 let hit = Hit::Row(i);
                 self.ring(r, 8.0, hit, p.text);
-                let clicked = matches!(row.kind, Kind::Switch | Kind::Startup);
+                let clicked = matches!(row.kind, Kind::Switch | Kind::Startup | Kind::Restore);
                 let hot = usable && clicked && self.hover == Some(hit);
                 self.card(r, 8.0, if hot { blend(card, p.hover) } else { card }, p.line);
+                if row.kind == Kind::Preview {
+                    self.preview(r, light);
+                    continue;
+                }
                 let mut reached = Vec::new();
                 let edge = self.draw_control(i, row, &r, strength, &p, card, on_accent, &mut reached);
 
                 let text = Rect { left: r.left + 16.0 * s, right: edge - 12.0 * s, ..r };
                 let need = row.needs.filter(|_| !usable).map(|key| format!("Necesita «{}»", rows::title(key)));
-                let note = need.as_deref().unwrap_or(row.note);
+                let mut note = need.as_deref().unwrap_or(row.note);
+                if row.kind == Kind::Palettes {
+                    let pointed = match self.hover {
+                        Some(Hit::Value(at, n)) if at == i => PaletteId::ALL.get(n).copied(),
+                        _ => None,
+                    };
+                    note = pointed.unwrap_or(self.config.look.palette).name();
+                }
                 if note.is_empty() {
                     self.write(row.title, &self.fonts.text, text, fade(p.text, strength));
                 } else {
@@ -355,6 +372,52 @@ impl App {
                 }
                 b.left
             }
+            Kind::Preview => end,
+            Kind::Restore => {
+                let b = area(96.0 * s, CONTROL * s);
+                self.pill(b, 8.0, p.hover);
+                self.write("Restaurar", &self.fonts.middle, b, p.text);
+                b.left
+            }
+            Kind::Color => {
+                let b = area(104.0 * s, CONTROL * s);
+                let hit = Hit::Row(i);
+                self.pill(b, 8.0, p.hover);
+                if self.hover == Some(hit) {
+                    self.pill(b, 8.0, p.hover);
+                }
+                let chip = boxed(b.left + 7.0 * s, b.top + 7.0 * s, 16.0 * s, 16.0 * s);
+                self.card(chip, 5.0, rgba(self.chosen(row.key), 1.0), p.muted);
+                self.write("Elegir…", &self.fonts.middle, Rect { left: chip.right, ..b }, p.text);
+                hits.push((b, hit));
+                b.left
+            }
+            Kind::Palettes => {
+                let (dot, gap) = (20.0 * s, 8.0 * s);
+                let n = PaletteId::ALL.len() as f32;
+                let b = area(n * dot + (n - 1.0) * gap, dot);
+                for (k, id) in PaletteId::ALL.into_iter().enumerate() {
+                    let c = boxed(b.left + k as f32 * (dot + gap), b.top, dot, dot);
+                    let hit = Hit::Value(i, k);
+                    let ring = match () {
+                        _ if id == self.config.look.palette => Some(p.text),
+                        _ if self.hover == Some(hit) => Some(p.muted),
+                        _ => None,
+                    };
+                    if let Some(color) = ring {
+                        let out = 3.0 * s;
+                        let around = Rect { left: c.left - out, top: c.top - out, right: c.right + out, bottom: c.bottom + out };
+                        self.card(around, 13.0, card, color);
+                    }
+                    let shown = self.sample(id);
+                    self.card(c, 10.0, shown.back, p.muted);
+                    let core = boxed(c.left + 6.0 * s, c.top + 6.0 * s, dot - 12.0 * s, dot - 12.0 * s);
+                    self.pill(core, 4.0, shown.accent);
+                    let half = gap / 2.0;
+                    hits.push((Rect { left: c.left - half, right: c.right + half, top: r.top, bottom: r.bottom }, hit));
+                }
+                b.left
+            }
             Kind::Screen | Kind::Place => {
                 let (list, at) = self.values(row);
                 let text = at.and_then(|at| list.get(at)).map_or("La elegida está desconectada", |v| &v.1);
@@ -372,6 +435,43 @@ impl App {
                 b.left
             }
         }
+    }
+
+    /// Los colores que daría esa paleta con el tema de ahora.
+    fn sample(&self, id: PaletteId) -> Palette {
+        let t = if self.config.theme.is_light() { 1.0 } else { 0.0 };
+        let look = Appearance { palette: id, ..self.config.look };
+        Palette::new(t, accent(), true, &look, &System::read())
+    }
+
+    fn chosen(&self, key: &str) -> u32 {
+        if key == "paleta_fondo" { self.config.look.back } else { self.config.look.accent }
+    }
+
+    /// Una isla en pequeño sobre unas franjas de colores, que enseñan lo que se transparenta.
+    fn preview(&self, r: Rect, light: bool) {
+        let s = self.s;
+        let p = Palette::new(if light { 1.0 } else { 0.0 }, accent(), true, &self.config.look, &System::read());
+        let stage = Rect { left: r.left + 4.0 * s, top: r.top + 4.0 * s, right: r.right - 4.0 * s, bottom: r.bottom - 4.0 * s };
+        let stripes = [0x3B5BDB, 0xE8590C, 0x2F9E44, 0xF1F3F5, 0x862E9C, 0x212529];
+        let wide = (stage.right - stage.left) / stripes.len() as f32;
+        for (i, color) in stripes.into_iter().enumerate() {
+            let left = (stage.left + i as f32 * wide).floor();
+            self.painter.fill(&Rect { left, right: (left + wide).ceil().min(stage.right), ..stage }, &Brush::new(rgba(color, 1.0)));
+        }
+        let middle = (r.left + r.right) / 2.0;
+        let bar = boxed((middle - 120.0 * s).round(), (r.top + 11.0 * s).round(), (240.0 * s).round(), (38.0 * s).round());
+        match &p.material {
+            Some(m) => self.painter.panel(&bar, 13.0 * s, &m.skin(s.round().max(1.0), false)),
+            None => self.card(bar, 13.0, p.back, p.line),
+        }
+        for i in 0..4 {
+            let dot = boxed(bar.left + (14.0 + i as f32 * 30.0) * s, bar.top + 9.0 * s, 20.0 * s, 20.0 * s);
+            self.pill(dot, 6.0, if i == 0 { p.accent } else { p.hover });
+        }
+        let time = Rect { left: bar.right - 92.0 * s, right: bar.right - 12.0 * s, ..bar };
+        self.write("12:00", &self.fonts.strong, time, p.text);
+        self.write("mar 5", &self.fonts.small, Rect { left: time.left + 42.0 * s, ..time }, p.muted);
     }
 
     fn draw_notice(&self, r: Rect, p: &Palette, on_accent: Color, hits: &mut Vec<(Rect, Hit)>) {
@@ -410,10 +510,19 @@ impl App {
     }
 
     fn set(&mut self, key: &str, value: &str) {
-        self.failed = !super::change(&mut self.config, &format!("{key}={value}"));
+        self.send(&format!("{key}={value}"));
+    }
+
+    /// Manda uno o varios cambios, escritos como en el .ini.
+    fn send(&mut self, lines: &str) {
+        self.failed = !super::change(&mut self.config, lines);
         self.look();
         self.style();
-        self.redraw();
+        // Con otra paleta cambian las filas que se enseñan
+        if let Hit::Row(i) = self.focus {
+            self.focus = Hit::Row(i.min(self.rows().len() - 1));
+        }
+        self.scroll_to(self.scroll);
     }
 
     fn flip(&mut self, row: &'static Row) {
@@ -439,7 +548,7 @@ impl App {
     fn step(&mut self) {
         let by = self.ticked.elapsed().as_secs_f32() / SLIDE;
         self.ticked = Instant::now();
-        let goals: HashMap<_, _> = self.rows().iter().map(|r| (r.key, self.on(r) as u8 as f32)).collect();
+        let goals: HashMap<_, _> = self.rows().into_iter().map(|r| (r.key, self.on(r) as u8 as f32)).collect();
         self.slides.retain(|key, t| {
             let Some(goal) = goals.get(key) else { return false };
             *t += (goal - *t).clamp(-by, by);
@@ -519,7 +628,13 @@ impl App {
         match hit {
             Hit::Section(i) => self.go(i),
             Hit::Value(i, n) => {
-                let Some(row) = self.rows().get(i) else { return None };
+                let row = *self.rows().get(i)?;
+                if row.kind == Kind::Palettes {
+                    let id = *PaletteId::ALL.get(n)?;
+                    if id != self.config.look.palette {
+                        self.set(row.key, id.key());
+                    }
+                }
                 if let Kind::Choice(list) = row.kind {
                     if list[n].0 != self.config.value(row.key) {
                         self.set(row.key, list[n].0);
@@ -527,11 +642,13 @@ impl App {
                 }
             }
             Hit::Row(i) => {
-                let row = self.rows().get(i)?;
+                let row = *self.rows().get(i)?;
                 match row.kind {
                     Kind::Switch | Kind::Startup => self.flip(row),
-                    Kind::Choice(_) => self.turn(i, 1, true),
-                    Kind::Screen | Kind::Place => return Some(i),
+                    Kind::Choice(_) | Kind::Palettes => self.turn(i, 1, true),
+                    Kind::Screen | Kind::Place | Kind::Color => return Some(i),
+                    Kind::Restore => self.send(rows::DEFAULT_LOOK),
+                    Kind::Preview => {}
                 }
             }
             Hit::OpenBar => {
@@ -545,20 +662,28 @@ impl App {
 
     /// Pasa al valor de al lado; con `round`, del último al primero.
     fn turn(&mut self, i: usize, by: isize, round: bool) {
-        let row = &self.rows()[i];
-        let Kind::Choice(list) = row.kind else { return };
+        let row = self.rows()[i];
+        let n = match row.kind {
+            Kind::Choice(list) => list.len(),
+            Kind::Palettes => PaletteId::ALL.len(),
+            _ => return,
+        } as isize;
+        let value = |at: usize| match row.kind {
+            Kind::Choice(list) => list[at].0,
+            _ => PaletteId::ALL[at].key(),
+        };
         let now = self.config.value(row.key);
-        let at = list.iter().position(|v| v.0 == now).unwrap_or(0) as isize + by;
-        let n = list.len() as isize;
+        let at = (0..n as usize).position(|k| value(k) == now).unwrap_or(0) as isize + by;
         let at = if round { at.rem_euclid(n) } else { at.clamp(0, n - 1) };
-        if list[at as usize].0 != now {
-            self.set(row.key, list[at as usize].0);
+        if value(at as usize) != now {
+            self.set(row.key, value(at as usize));
         }
     }
 
     /// Lo que se recorre con Tab: el apartado, sus opciones y el aviso.
     fn stops(&self) -> Vec<Hit> {
-        let usable = self.rows().iter().enumerate().filter(|(_, r)| r.usable(&self.config)).map(|(i, _)| Hit::Row(i));
+        let usable = self.rows().into_iter().enumerate().filter(|(_, r)| r.usable(&self.config) && r.kind != Kind::Preview);
+        let usable = usable.map(|(i, _)| Hit::Row(i));
         let open = (!self.bar).then_some(Hit::OpenBar);
         std::iter::once(Hit::Section(self.section)).chain(usable).chain(open).collect()
     }
@@ -615,11 +740,40 @@ fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
+/// Abre el cuadro de colores de Windows para esa fila y guarda el elegido. Como el menú, sin
+/// `App` cogida.
+unsafe fn open_colors(hwnd: HWND, key: &'static str, now: u32) {
+    // Windows los quiere como 0x00BBGGRR
+    let swap = |c: u32| ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+    let mut custom = [COLORREF(0x00FF_FFFF); 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: COLORREF(swap(now)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR,
+        ..Default::default()
+    };
+    if ChooseColorW(&mut dialog).as_bool() {
+        let chosen = swap(dialog.rgbResult.0);
+        if chosen != now {
+            with(|a| a.set(key, &format!("#{chosen:06x}")));
+        }
+    }
+}
+
 /// Abre el menú de una fila y guarda lo elegido. Va sin `App` cogida: mientras está abierto
 /// siguen llegando mensajes.
 unsafe fn open_menu(hwnd: HWND, i: usize) {
+    let color = with(|a| {
+        let row = a.rows()[i];
+        (row.kind == Kind::Color).then(|| (row.key, a.chosen(row.key)))
+    });
+    if let Some((key, now)) = color.flatten() {
+        return open_colors(hwnd, key, now);
+    }
     let Some((list, at, place, key)) = with(|a| {
-        let row = &a.rows()[i];
+        let row = a.rows()[i];
         let place = a.hits.iter().find(|h| h.1 == Hit::Row(i)).map(|h| h.0);
         let (list, at) = a.values(row);
         (list, at, place, row.key)
