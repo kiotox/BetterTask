@@ -302,7 +302,8 @@ impl App {
                 let edge = self.draw_control(i, row, &r, strength, &p, card, on_accent, &mut reached);
 
                 let text = Rect { left: r.left + 16.0 * s, right: edge - 12.0 * s, ..r };
-                let need = row.needs.filter(|_| !usable).map(|key| format!("Necesita «{}»", rows::title(key)));
+                let missing = row.missing(&self.config, wine::direct(), self.startup);
+                let need = missing.map(|key| format!("Necesita «{}»", rows::title(key)));
                 let mut note = need.as_deref().unwrap_or(row.note);
                 if row.kind == Kind::Palettes {
                     let pointed = match self.hover {

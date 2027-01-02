@@ -2128,7 +2128,14 @@ impl State {
         match act {
             Act::App(i) => {
                 if let Some((_, id, _)) = self.start.app(i) {
-                    shell_open(&HSTRING::from(format!(r"shell:AppsFolder\{id}")));
+                    let windows = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
+                    // Con el explorador que esté puesto, como desde la barra
+                    // With whichever explorer is set, as from the bar
+                    if self.config.files && winlist::starts_explorer(id) {
+                        open_files(&[], windows);
+                    } else {
+                        shell_open(&windows);
+                    }
                 }
             }
             Act::File(path) => shell_open(&path.into()),
@@ -5018,7 +5025,13 @@ fn open_files(args: &[&str], instead: HSTRING) {
     }
     make_way();
     let child = std::env::current_exe().and_then(|exe| Command::new(exe).arg("--archivos").args(args).spawn());
-    let Ok(mut child) = child else { return shell_open(&instead) };
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            log(&format!("no se ha podido abrir el explorador propio, se abre el de Windows: {e}"));
+            return shell_open(&instead);
+        }
+    };
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());
     }
@@ -5028,6 +5041,7 @@ fn open_files(args: &[&str], instead: HSTRING) {
             std::thread::sleep(Duration::from_millis(100));
             if let Ok(Some(end)) = child.try_wait() {
                 if !end.success() {
+                    log(&format!("el explorador propio ha fallado al abrirse, se abre el de Windows: {end}"));
                     unsafe {
                         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                     }

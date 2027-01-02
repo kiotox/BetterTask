@@ -134,6 +134,22 @@ impl Row {
     pub fn usable(&self, config: &Config) -> bool {
         self.needs.is_none_or(|key| config.value(key) != "no")
     }
+
+    /// La opción que le falta para hacer algo, si le falta alguna. `direct`: en este Windows, Win+E
+    /// necesita además su permiso y arrancar con él (`startup`).
+    /// The option it lacks to have any effect, if any. `direct`: on this Windows, Win+E also needs
+    /// its permission and to start with it (`startup`).
+    pub fn missing(&self, config: &Config, direct: bool, startup: bool) -> Option<&'static str> {
+        if !self.usable(config) {
+            return self.needs;
+        }
+        let on = |key: &str| config.value(key) != "no";
+        match self.key {
+            "win_e" if direct && on("win_e") && !on("win_e26") => Some("win_e26"),
+            "win_e" | "win_e26" if direct && on(self.key) && !startup => Some(STARTUP),
+            _ => None,
+        }
+    }
 }
 
 /// Dónde puede ir el botón de encendido o el de sonido: sin islas solo hay un sitio en la barra.
@@ -163,6 +179,30 @@ mod tests {
 
     fn rows() -> impl Iterator<Item = &'static Row> {
         SECTIONS.iter().flat_map(|s| s.rows)
+    }
+
+    #[test]
+    fn win_e_says_what_it_lacks() {
+        let with = |ini: &str| {
+            let mut config = Config::default();
+            config.read(ini);
+            config
+        };
+        let missing = |key: &str, ini: &str, direct, startup| {
+            rows().find(|r| r.key == key).unwrap().missing(&with(ini), direct, startup)
+        };
+        let (off, on) = ("archivos=si\nwin_e=si\nwin_e26=no", "archivos=si\nwin_e=si\nwin_e26=si");
+        assert_eq!(missing("win_e", off, true, true), Some("win_e26"));
+        assert_eq!(missing("win_e", on, true, false), Some(STARTUP));
+        assert_eq!(missing("win_e26", on, true, false), Some(STARTUP));
+        assert_eq!(missing("win_e", on, true, true), None);
+        // En los Windows anteriores no hace falta nada más / Older Windows need nothing else
+        assert_eq!(missing("win_e", off, false, false), None);
+        // Apagada no avisa, y sin el explorador propio lo primero es ese
+        // Silent when off; without our explorer, that one comes first
+        assert_eq!(missing("win_e", "archivos=si\nwin_e=no\nwin_e26=no", true, false), None);
+        assert_eq!(missing("win_e", "archivos=no\nwin_e=si\nwin_e26=no", true, false), Some("archivos"));
+        assert_eq!(missing("islas", "flotante=no", true, true), Some("flotante"));
     }
 
     /// Un nombre mal escrito aquí dejaría una opción que no hace nada.
