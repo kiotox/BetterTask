@@ -371,12 +371,20 @@ fn material(light: bool, back: Color, inks: [Color; 3], look: &Appearance, syste
     if look.style == Style::Classic && wanted >= 1.0 {
         return None;
     }
-    let (top, bottom) = (mix(back, WHITE, lift), mix(back, BLACK, sink));
-    let glossy = mix(top, WHITE, shine);
-    let grain = if solid { 0.0 } else { grain };
-    // El grano aclara y oscurece cada punto: también con él tiene que leerse
-    let fills = [top, glossy, bottom].map(|fill| [grained(fill, -grain), grained(fill, grain)]);
-    let alpha = readable_alpha(wanted, fills.as_flattened(), back, inks);
+    let wanted_grain = if solid { 0.0 } else { grain };
+    // El relieve se rebaja si con él no se leyera ni con la superficie opaca: sin ninguno queda
+    // el fondo, sobre el que todos los colores ya cumplen
+    let (top, bottom, shine, grain, alpha) = [1.0, 0.5, 0.0]
+        .into_iter()
+        .find_map(|k| {
+            let (top, bottom) = (mix(back, WHITE, lift * k), mix(back, BLACK, sink * k));
+            let (shine, grain) = (shine * k, wanted_grain * k);
+            // El reflejo aclara arriba y el grano aclara y oscurece cada punto
+            let fills = [top, mix(top, WHITE, shine), bottom].map(|fill| [grained(fill, -grain), grained(fill, grain)]);
+            let alpha = readable_alpha(wanted, fills.as_flattened(), back, inks);
+            alpha.map(|alpha| (top, bottom, shine, grain, alpha))
+        })
+        .unwrap_or((back, back, 0.0, 0.0, 1.0));
     let white = |a: f32| Color { a, ..WHITE };
     let black = |a: f32| Color { a, ..BLACK };
     let (rim_top, rim_bottom) = match (look.style, light) {
@@ -396,8 +404,9 @@ pub fn grained(c: Color, by: f32) -> Color {
     Color { r: add(c.r), g: add(c.g), b: add(c.b), a: c.a }
 }
 
-/// La menor opacidad, a partir de la pedida, con la que se lee sobre blanco y sobre negro.
-fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accent]: [Color; 3]) -> f32 {
+/// La menor opacidad, a partir de la pedida, con la que se lee sobre blanco y sobre negro. Nada
+/// si no se lee ni opaca.
+fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accent]: [Color; 3]) -> Option<f32> {
     // El de Windows, en la barra acoplada, puede no verse ni sobre el fondo opaco: no cuenta
     let mark = contrast(accent, back) >= MUTED_CONTRAST;
     let reads = |a: f32| {
@@ -411,7 +420,7 @@ fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accen
         })
     };
     let from = (wanted * 100.0).round() as u32;
-    (from..100).map(|a| a as f32 / 100.0).find(|a| reads(*a)).unwrap_or(1.0)
+    (from..=100).map(|a| a as f32 / 100.0).find(|a| reads(*a))
 }
 
 #[cfg(test)]
@@ -454,6 +463,8 @@ mod tests {
             // Un gris que pasa justo sobre negro y se pierde al transparentar
             let grey = Appearance { back: 0, accent: 0x757575, intensity: 100, opacity: 70, ..look(PaletteId::Custom, style) };
             looks.push(grey);
+            // Y otro que el reflejo del cristal dejaba sin contraste aun estando opaco
+            looks.push(Appearance { back: 0x282828, accent: 0x8E8E8E, intensity: 100, ..look(PaletteId::Custom, style) });
             for back in [0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x808080] {
                 for intensity in INTENSITIES {
                     for opacity in OPACITIES {
@@ -468,7 +479,7 @@ mod tests {
                     let p = at(t, floating, l);
                     let fills = p.material.map_or(vec![(p.back, 1.0)], |m| {
                         let both = |c: Color| [(grained(c, -m.grain), m.alpha), (grained(c, m.grain), m.alpha)];
-                        [both(m.top), both(m.bottom)].concat()
+                        [both(m.top), both(mix(m.top, WHITE, m.shine)), both(m.bottom)].concat()
                     });
                     for (fill, a) in fills {
                         for behind in [BLACK, WHITE] {

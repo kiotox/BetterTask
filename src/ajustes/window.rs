@@ -692,7 +692,8 @@ impl App {
 
     /// Pasa al valor de al lado; con `round`, del último al primero.
     fn turn(&mut self, i: usize, by: isize, round: bool) {
-        let Some(&row) = self.rows().get(i) else { return };
+        // Lo apagado no se cambia, tampoco con las flechas
+        let Some(&row) = self.rows().get(i).filter(|r| r.usable(&self.config)) else { return };
         let n = match row.kind {
             Kind::Choice(list) => list.len(),
             Kind::Palettes => PaletteId::ALL.len(),
