@@ -115,10 +115,16 @@ pub fn run(mut pid: u32) {
     }
 }
 
-/// Deja un vigilante solo para atender Win+E, sin barra.
-pub fn hold(exe: &Path) {
-    let named = copy(exe);
-    let _ = detached(named.as_deref().unwrap_or(exe), &["--atajo"]);
+/// Deja un vigilante solo para atender Win+E, sin barra. `program` es uno que sepa hacerlo, y
+/// se copia en `folder`. Falso si no se ha podido abrir.
+pub fn hold(program: &Path, folder: &Path) -> bool {
+    let named = folder.join(GUARD);
+    // Se escribe lo leído, sin la marca de «bajado de internet»
+    let current = std::fs::read(program).is_ok_and(|new| {
+        std::fs::read(&named).is_ok_and(|old| old == new)
+            || std::fs::create_dir_all(folder).and_then(|_| std::fs::write(&named, &new)).is_ok()
+    });
+    detached(if current { &named } else { program }, &["--atajo"]).is_some()
 }
 
 /// Abre el vigilante de esta barra. Devuelve su identificador.

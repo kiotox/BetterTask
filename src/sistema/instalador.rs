@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::barra::{app, winlist};
-use crate::comun::util::{class_name, from_wide, reg_string, wide};
+use crate::comun::util::{class_name, from_wide, log, reg_string, wide};
 use crate::sistema::wine;
 use crate::sistema::{guard, startup};
 use crate::{ajustes, archivos, archivos::shell};
@@ -193,37 +193,41 @@ fn put(folder: &Path, at_logon: bool) -> Result<bool, String> {
     let was_open = bar().is_some();
     // Si solo quedaba quien atiende Win+E, hay que reponerlo al terminar
     let kept = wine::keeping() && !was_open;
+    let done = replace(&me, folder, &exe, before, was_open, at_logon);
+    // Una sola salida para todos los finales, buenos o malos. Con el programa que instala, que
+    // seguro que sabe hacerlo: el que queda puede ser uno de antes
+    if kept && !wine::keeping() && !guard::hold(&me, folder) {
+        log("Win+E: no se ha podido reponer el vigilante");
+    }
+    done.map(|_| was_open)
+}
+
+fn replace(me: &Path, folder: &Path, exe: &Path, before: Option<PathBuf>, was_open: bool, at_logon: bool) -> Result<(), String> {
     close(folder, true)?;
-    let copied = copy(&me, &exe, folder);
+    let copied = copy(me, exe, folder);
     if let Err(e) = copied {
         // Quien estaba usando la de antes no se queda sin ella
         if let Some(old) = before.filter(|old| was_open && old.exists()) {
             guard::detached(&old, &[]);
-        }
-        if kept && exe.exists() {
-            guard::hold(&exe);
         }
         return Err(format!("No se ha podido escribir en {}.\n\n{e}", folder.display()));
     }
     if let Some(old) = before.as_deref().and_then(Path::parent).filter(|old| !same(old, folder)) {
         bring_settings(old, folder);
     }
-    register(folder, &exe).map_err(|e| format!("No se ha podido apuntar en Aplicaciones instaladas.\n\n{e}"))?;
+    register(folder, exe).map_err(|e| format!("No se ha podido apuntar en Aplicaciones instaladas.\n\n{e}"))?;
     // Sin acceso directo se puede usar igual. Si ya hay uno con ese nombre, es el nuestro de
     // antes, que ya vale, o de la persona
     for (name, arg, about) in SHORTCUTS {
         if let Some(link) = shortcut(name).filter(|l| !l.exists()) {
-            let _ = make_link(&exe, arg, about, &link);
+            let _ = make_link(exe, arg, about, &link);
         }
     }
-    startup::set_for(&exe, at_logon);
-    if !at_logon {
+    startup::set_for(exe, at_logon);
+    if !startup::enabled() {
         wine::release();
     }
-    if kept {
-        guard::hold(&exe);
-    }
-    Ok(was_open)
+    Ok(())
 }
 
 /// Se escribe aparte y se cambia de una vez: si se corta, sigue la que había. No vale copiar el
@@ -270,17 +274,18 @@ fn bring_settings(old: &Path, new: &Path) {
 fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     close(folder, false)?;
     let exe = folder.join(guard::BAR);
+    // Win+E vuelve a ser del Explorador la próxima vez que arranque. Si no se puede devolver, no
+    // se desinstala: quedaría sin nadie
+    if !wine::release() {
+        // Se queda instalada, arrancando con Windows como antes, y atendiéndolo
+        guard::hold(&exe, folder);
+        return Err("No se ha podido devolver Win+E a Windows. Quita la letra E del valor DisabledHotkeys, en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced, y vuelve a probar.".into());
+    }
+    wine::forget();
     // El inicio con Windows puede ser de otra copia
     if startup::target().is_some_and(|t| same(&t, &exe)) {
         startup::set_for(&exe, false);
     }
-    // Win+E vuelve a ser del Explorador la próxima vez que arranque. Si no se puede devolver, no
-    // se desinstala: quedaría sin nadie
-    if !wine::release() {
-        guard::hold(&exe);
-        return Err("No se ha podido devolver Win+E a Windows. Quita la letra E del valor DisabledHotkeys, en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced, y vuelve a probar.".into());
-    }
-    wine::forget();
     // Un programa abierto no se puede borrar, pero sí llevar a otra carpeta de la misma unidad
     let away = std::env::temp_dir().join(format!("BetterTask-{}.exe", std::process::id()));
     let _ = std::env::set_current_dir(std::env::temp_dir());

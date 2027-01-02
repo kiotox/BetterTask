@@ -552,14 +552,15 @@ impl App {
         if row.kind == Kind::Startup {
             startup::set(!was);
             // Win+E en 26H2 solo vale arrancando con Windows
+            self.startup = startup::enabled();
+            self.failed = self.startup == was;
+            // Según lo que de verdad haya quedado
             let c = Config::load();
-            if was {
+            if !self.startup {
                 wine::release();
             } else if c.files && c.win_e && c.win_e26 {
                 wine::claim();
             }
-            self.startup = startup::enabled();
-            self.failed = self.startup == was;
         } else {
             self.set(row.key, if was { "no" } else { "si" });
         }

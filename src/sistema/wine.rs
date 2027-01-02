@@ -93,7 +93,25 @@ pub fn release() -> bool {
 /// Hemos tocado el ajuste y puede que el Explorador no tenga Win+E: mientras, no haría nada si
 /// no lo atendiera la barra.
 pub fn noted() -> bool {
-    reg_dword(OURS, NOTE).is_some()
+    // Si no se puede leer, se supone que sí: atenderlo de más no hace daño
+    read_note(OURS) != Ok(None)
+}
+
+/// La nota, distinguiendo que no esté de que no se pueda leer.
+fn read_note(ours: &str) -> Result<Option<u32>, ()> {
+    let (key, name) = (wide(ours), wide(NOTE));
+    let mut value = 0u32;
+    let mut size = 4u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_DWORD, None,
+            Some(&mut value as *mut u32 as *mut _), Some(&mut size),
+        )
+    };
+    if read == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    read.ok().map(|_| Some(value)).map_err(|_| ())
 }
 
 /// Ya está devuelto y el Explorador de ahora ha arrancado después: Win+E vuelve a ser suyo.
@@ -179,6 +197,8 @@ fn disable(advanced: &str, ours: &str) {
     if !note(ours, ADDED) {
         return;
     }
+    // Una fecha de una devolución anterior ya no vale
+    erase_when(ours);
     all.push('E');
     if !store(advanced, &all, kind) {
         erase_note(ours);
@@ -186,8 +206,10 @@ fn disable(advanced: &str, ours: &str) {
 }
 
 fn enable(advanced: &str, ours: &str) -> bool {
-    if reg_dword(ours, NOTE) != Some(ADDED) {
-        return true;
+    match read_note(ours) {
+        Ok(Some(ADDED)) => {}
+        Ok(_) => return true,
+        Err(()) => return false,
     }
     let Some((all, kind)) = letters(advanced) else {
         log("Win+E: no se entiende DisabledHotkeys, no se toca");
@@ -210,13 +232,14 @@ fn enable(advanced: &str, ours: &str) -> bool {
     }
     let (key, name) = (wide(ours), wide(WHEN));
     let now = ticks(unsafe { GetSystemTimeAsFileTime() });
-    unsafe {
-        let _ = RegSetKeyValueW(
+    let dated = unsafe {
+        RegSetKeyValueW(
             HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_QWORD.0,
             Some(&now as *const u64 as *const _), 8,
-        );
-    }
-    note(ours, TAKEN_BACK)
+        )
+        .is_ok()
+    };
+    dated && note(ours, TAKEN_BACK)
 }
 
 fn store(key: &str, value: &str, kind: REG_VALUE_TYPE) -> bool {
@@ -238,6 +261,13 @@ fn note(ours: &str, what: u32) -> bool {
             Some(&what as *const u32 as *const _), 4,
         )
         .is_ok()
+    }
+}
+
+fn erase_when(ours: &str) {
+    let (key, name) = (wide(ours), wide(WHEN));
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
     }
 }
 
