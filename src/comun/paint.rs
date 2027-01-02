@@ -316,7 +316,7 @@ impl Painter {
                     let n = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
                     let n = n.wrapping_mul(n >> 15 | 1);
                     let g = ((n >> 24) as f32 / 255.0 - 0.5) * 2.0 * skin.grain;
-                    c = Color { r: c.r + g, g: c.g + g, b: c.b + g, a: c.a };
+                    c = crate::comun::theme::grained(c, g);
                 }
                 let src = premultiply(c, cover);
                 let under = if skin.over { src[3] as f32 / 255.0 } else { cover };

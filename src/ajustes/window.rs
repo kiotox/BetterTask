@@ -538,7 +538,8 @@ impl App {
     /// se señalaba antes deja de valer hasta que se pinte.
     fn settle(&mut self, focused: Option<&'static str>) {
         if let Hit::Row(i) = self.focus {
-            self.focus = Hit::Row(rows::keep_focus(&self.rows(), focused, i));
+            let kept = rows::keep_focus(&self.rows(), &self.config, focused, i);
+            self.focus = kept.map_or(Hit::Section(self.section), Hit::Row);
         }
         self.hits.clear();
         (self.hover, self.pressed) = (None, None);
@@ -670,7 +671,8 @@ impl App {
                 }
             }
             Hit::Row(i) => {
-                let row = *self.rows().get(i)?;
+                // Lo apagado no se cambia, ni con el teclado
+                let row = *self.rows().get(i).filter(|r| r.usable(&self.config))?;
                 match row.kind {
                     Kind::Switch | Kind::Startup => self.flip(row),
                     Kind::Choice(_) | Kind::Palettes => self.turn(i, 1, true),
@@ -877,7 +879,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT
         WM_TIMER if wp.0 == T_LOOK => {
             with(App::look);
         }
-        WM_SETTINGCHANGE => {
+        // Windows no siempre avisa de los colores con el mismo mensaje
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with(|a| {
                 (a.system, a.accent) = (System::read(), accent());
                 a.style();

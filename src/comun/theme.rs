@@ -373,7 +373,10 @@ fn material(light: bool, back: Color, inks: [Color; 3], look: &Appearance, syste
     }
     let (top, bottom) = (mix(back, WHITE, lift), mix(back, BLACK, sink));
     let glossy = mix(top, WHITE, shine);
-    let alpha = readable_alpha(wanted, &[top, glossy, bottom], back, inks);
+    let grain = if solid { 0.0 } else { grain };
+    // El grano aclara y oscurece cada punto: también con él tiene que leerse
+    let fills = [top, glossy, bottom].map(|fill| [grained(fill, -grain), grained(fill, grain)]);
+    let alpha = readable_alpha(wanted, fills.as_flattened(), back, inks);
     let white = |a: f32| Color { a, ..WHITE };
     let black = |a: f32| Color { a, ..BLACK };
     let (rim_top, rim_bottom) = match (look.style, light) {
@@ -384,7 +387,13 @@ fn material(light: bool, back: Color, inks: [Color; 3], look: &Appearance, syste
         (Style::Classic, false) => (white(0.07), white(0.07)),
         (Style::Classic, true) => (black(0.08), black(0.08)),
     };
-    Some(Material { alpha, top, bottom, rim_top, rim_bottom, shine, grain: if solid { 0.0 } else { grain } })
+    Some(Material { alpha, top, bottom, rim_top, rim_bottom, shine, grain })
+}
+
+/// El color de un punto al que el grano ha sumado o restado `by`.
+pub fn grained(c: Color, by: f32) -> Color {
+    let add = |v: f32| (v + by).clamp(0.0, 1.0);
+    Color { r: add(c.r), g: add(c.g), b: add(c.b), a: c.a }
 }
 
 /// La menor opacidad, a partir de la pedida, con la que se lee sobre blanco y sobre negro.
@@ -457,7 +466,10 @@ mod tests {
             for t in [0.0, 1.0] {
                 for floating in [true, false] {
                     let p = at(t, floating, l);
-                    let fills = p.material.map_or(vec![(p.back, 1.0)], |m| vec![(m.top, m.alpha), (m.bottom, m.alpha)]);
+                    let fills = p.material.map_or(vec![(p.back, 1.0)], |m| {
+                        let both = |c: Color| [(grained(c, -m.grain), m.alpha), (grained(c, m.grain), m.alpha)];
+                        [both(m.top), both(m.bottom)].concat()
+                    });
                     for (fill, a) in fills {
                         for behind in [BLACK, WHITE] {
                             let seen = mix(behind, fill, a);

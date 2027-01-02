@@ -111,11 +111,13 @@ pub fn shown(section: usize, config: &Config) -> Vec<&'static Row> {
     SECTIONS[section].rows.iter().filter(|r| custom || !r.key.starts_with("paleta_")).collect()
 }
 
-/// Dónde queda el foco que estaba en la fila `at`, de la opción `key`, cuando cambian las que
-/// se ven: en la misma opción y, si ya no está, en la más cercana.
-pub fn keep_focus(rows: &[&Row], key: Option<&str>, at: usize) -> usize {
-    let same = key.and_then(|key| rows.iter().position(|r| r.key == key));
-    same.unwrap_or_else(|| at.min(rows.len().saturating_sub(1)))
+/// Dónde queda el foco que estaba en la fila `at`, de la opción `key`, cuando cambian las
+/// filas: en la misma opción y, si ya no se puede tocar, en la más cercana que sí. Nada si
+/// ninguna se puede.
+pub fn keep_focus(rows: &[&Row], config: &Config, key: Option<&str>, at: usize) -> Option<usize> {
+    let open = |i: &usize| rows[*i].usable(config) && rows[*i].kind != Kind::Preview;
+    let same = (0..rows.len()).filter(open).find(|i| key == Some(rows[*i].key));
+    same.or_else(|| (0..rows.len()).filter(open).min_by_key(|i| i.abs_diff(at)))
 }
 
 /// El nombre de una opción, para decir de cuál depende otra.
@@ -215,13 +217,17 @@ mod tests {
         let mut c = Config::default();
         c.read("paleta=personalizada");
         let all = shown(0, &c);
-        let last = all.len() - 1;
+        let (last, opacity) = (all.len() - 1, all.iter().position(|r| r.key == "paleta_opacidad").unwrap());
         c.read("paleta=actual");
         let few = shown(0, &c);
         // La misma opción, aunque cambie de puesto, y nunca fuera de la lista
-        assert_eq!(few[keep_focus(&few, Some(all[last].key), last)].key, all[last].key);
-        assert_eq!(keep_focus(&few, Some("paleta_opacidad"), last), few.len() - 1);
-        assert_eq!(keep_focus(&few, None, 1), 1);
+        let at = keep_focus(&few, &c, Some(all[last].key), last).unwrap();
+        assert_eq!(few[at].key, all[last].key);
+        assert!(keep_focus(&few, &c, Some("paleta_opacidad"), last).unwrap() < few.len());
+        // Sin barra flotante, en ese puesto quedan las islas, apagadas: el foco no cae ahí
+        c.read("flotante=no");
+        let at = keep_focus(&few, &c, Some("paleta_opacidad"), opacity).unwrap();
+        assert!(few[at].usable(&c) && few[at].key != "islas", "{}", few[at].key);
     }
 
     #[test]

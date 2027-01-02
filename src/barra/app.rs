@@ -364,7 +364,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
         }
         WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => push(Ev::WorkArea),
-        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Settings),
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Settings),
         WM_TIMECHANGE => push(Ev::Clock),
         WM_DISPLAYCHANGE => push(Ev::DisplayChanged),
         WM_POWERBROADCAST => {
