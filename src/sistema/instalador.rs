@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::barra::{app, winlist};
 use crate::comun::util::{class_name, from_wide, reg_string, wide};
+use crate::sistema::wine;
 use crate::sistema::{guard, startup};
 use crate::{ajustes, archivos, archivos::shell};
 
@@ -252,6 +253,9 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     if startup::target().is_some_and(|t| same(&t, &exe)) {
         startup::set_for(&exe, false);
     }
+    // Win+E vuelve a ser del Explorador la próxima vez que arranque
+    wine::release();
+    wine::forget();
     // Un programa abierto no se puede borrar, pero sí llevar a otra carpeta de la misma unidad
     let away = std::env::temp_dir().join(format!("BetterTask-{}.exe", std::process::id()));
     let _ = std::env::set_current_dir(std::env::temp_dir());

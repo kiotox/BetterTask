@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
 
-use crate::sistema::taskbar;
+use crate::sistema::{taskbar, wine};
 use crate::comun::util;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -94,6 +94,8 @@ pub fn run(mut pid: u32) {
             Next::Leave => return,
             Next::Restore if code.is_some_and(|c| c != DONE as u32) => {
                 util::log("la barra se ha cerrado varias veces seguidas: vuelve la de Windows");
+                // Sin barra nadie atendería Win+E
+                wine::release();
                 break;
             }
             _ => break,

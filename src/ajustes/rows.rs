@@ -100,7 +100,7 @@ pub const SECTIONS: [Section; 4] = [
             row("juegos", "También en los juegos", "La tecla Windows lo abre a pantalla completa", Switch, Some("inicio")),
             row("rapida", "Configuración rápida propia", "Sonido, brillo y notificaciones", Switch, None),
             row("archivos", "Explorador de archivos propio", "Al abrir carpetas desde la barra", Switch, None),
-            row("win_e", "Win+E abre el explorador propio", "En Windows 11 26H2 se abre el de Windows", Switch, Some("archivos")),
+            row("win_e", "Win+E abre el explorador propio", "En 26H2, tras volver a iniciar sesión", Switch, Some("archivos")),
         ],
     },
 ];
