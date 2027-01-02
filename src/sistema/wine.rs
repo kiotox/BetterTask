@@ -1,17 +1,39 @@
 //! Win+E con nuestro explorador.
 //!
-//! El atajo es de Windows: no deja registrarlo (error 1409) y, sin gancho de teclado, solo se
-//! puede cambiar lo que abre. Al pulsarlo, el Explorador ejecuta la orden «ventana nueva» de su
+//! El atajo lo tiene el Explorador: no deja registrarlo (error 1409). Hay dos maneras, las dos
+//! sin gancho de teclado.
+//!
+//! En Windows 11 26H2 (y 25H2 reciente) se le pide al Explorador que lo suelte, con la letra E
+//! en `DisabledHotkeys`, y la barra lo registra como cualquier atajo. El Explorador solo lee
+//! ese valor al arrancar: hace efecto al volver a iniciar sesión. Se apunta si la E la hemos
+//! puesto nosotros, para quitar esa y ninguna más.
+//!
+//! En las demás solo se cambia lo que abre. Al pulsarlo, el Explorador ejecuta la orden «ventana nueva» de su
 //! clase; una igual en la rama del usuario va por delante de la de Windows, que no se toca.
 //!
-//! Solo existe mientras la barra está abierta: lo quitan ella, al salir o al fallar, y el
+//! Esa orden solo existe mientras la barra está abierta: lo quitan ella, al salir o al fallar, y el
 //! vigilante. Las claves son volátiles: si se va la luz, Windows no las conserva. Se apunta
 //! cuáles se han creado para borrar esas y ninguna más.
 
-use windows::core::PCWSTR;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_NOREPEAT, MOD_WIN};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::comun::util::{log, reg_dword, reg_string, wide};
+use crate::comun::util::{from_wide, log, reg_dword, reg_string, wide};
+
+/// Donde el Explorador mira qué atajos con la tecla Windows no debe quedarse.
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const DISABLED: &str = "DisabledHotkeys";
+/// Donde se apunta lo de la E: `ADDED`, la hemos puesto; `TAKEN_BACK`, la hemos quitado y quizá
+/// el Explorador no ha vuelto a arrancar, así que sigue sin quedarse el atajo.
+const OURS: &str = r"Software\BetterTask";
+const NOTE: &str = "WinE";
+const ADDED: u32 = 1;
+const TAKEN_BACK: u32 = 2;
+/// Desde esta compilación el Explorador no hace caso de la orden de la rama del usuario.
+const DIRECT: u32 = 26200;
 
 const BASE: &str = r"Software\Classes";
 const STEPS: [&str; 5] = ["CLSID", "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "shell", "opennewwindow", "command"];
@@ -37,6 +59,202 @@ pub fn apply(on: bool) {
 pub fn remove() {
     if cfg!(not(feature = "prueba")) {
         unset(BASE);
+    }
+}
+
+/// Pide al Explorador que, desde la próxima vez que arranque, no se quede Win+E. Solo donde la
+/// orden no vale.
+pub fn claim() {
+    if cfg!(not(feature = "prueba")) && direct() {
+        disable(ADVANCED, OURS);
+    }
+}
+
+/// Si este Windows es de los que no hacen caso de la orden.
+pub fn direct() -> bool {
+    build() >= DIRECT
+}
+
+/// Si la E de ahora la hemos puesto nosotros.
+pub fn claimed() -> bool {
+    reg_dword(OURS, NOTE) == Some(ADDED)
+}
+
+/// Devuelve Win+E al Explorador para la próxima vez que arranque, si se lo habíamos quitado.
+pub fn release() {
+    if cfg!(not(feature = "prueba")) {
+        enable(ADVANCED, OURS);
+    }
+}
+
+/// Lo hemos devuelto, pero puede que el Explorador aún no lo haya cogido: mientras, Win+E no
+/// haría nada si no lo atendiera la barra.
+pub fn pending() -> bool {
+    reg_dword(OURS, NOTE) == Some(TAKEN_BACK)
+}
+
+/// Ya no hace falta recordar nada.
+pub fn forget() {
+    erase_note(OURS);
+}
+
+fn build() -> u32 {
+    let mut buf = [0u16; 16];
+    let mut size = size_of_val(&buf) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size),
+        )
+    };
+    if read.is_ok() { from_wide(&buf).parse().unwrap_or(0) } else { 0 }
+}
+
+/// El texto del valor y de qué tipo es; vacío si no está. Nada si es algo que no entendemos,
+/// para no pisarlo.
+fn letters(key: &str) -> Option<(String, REG_VALUE_TYPE)> {
+    let (key, name) = (wide(key), wide(DISABLED));
+    let mut buf = [0u16; 128];
+    let mut size = size_of_val(&buf) as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, Some(&mut kind),
+            Some(buf.as_mut_ptr() as *mut _), Some(&mut size),
+        )
+    };
+    if read == ERROR_FILE_NOT_FOUND {
+        return Some((String::new(), REG_EXPAND_SZ));
+    }
+    read.is_ok().then(|| (from_wide(&buf), kind))
+}
+
+/// Cada letra es el código de una tecla: la «e» minúscula sería otra.
+fn disable(advanced: &str, ours: &str) {
+    let Some((mut all, kind)) = letters(advanced) else { return };
+    // Si ya está, es de la persona, o nuestra y apuntada
+    if all.contains('E') {
+        return;
+    }
+    // Primero se apunta: si se corta, sobra una nota y no queda una E sin dueño
+    if !note(ours, ADDED) {
+        return;
+    }
+    all.push('E');
+    if !store(advanced, &all, kind) {
+        erase_note(ours);
+    }
+}
+
+fn enable(advanced: &str, ours: &str) {
+    if reg_dword(ours, NOTE) != Some(ADDED) {
+        return;
+    }
+    let Some((all, kind)) = letters(advanced) else { return };
+    let rest = all.replace('E', "");
+    let done = if rest == all {
+        true
+    } else if rest.is_empty() {
+        let (key, name) = (wide(advanced), wide(DISABLED));
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr())).is_ok() }
+    } else {
+        store(advanced, &rest, kind)
+    };
+    // Si no se ha podido quitar, sigue apuntada como nuestra y se intentará otra vez
+    if done {
+        note(ours, TAKEN_BACK);
+    }
+}
+
+fn store(key: &str, value: &str, kind: REG_VALUE_TYPE) -> bool {
+    let (key, name, value) = (wide(key), wide(DISABLED), wide(value));
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), kind.0,
+            Some(value.as_ptr() as *const _), (value.len() * 2) as u32,
+        )
+        .is_ok()
+    }
+}
+
+fn note(ours: &str, what: u32) -> bool {
+    let (key, name) = (wide(ours), wide(NOTE));
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_DWORD.0,
+            Some(&what as *const u32 as *const _), 4,
+        )
+        .is_ok()
+    }
+}
+
+fn erase_note(ours: &str) {
+    let (key, name) = (wide(ours), wide(NOTE));
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    }
+    if empty(ours) {
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+        }
+    }
+}
+
+// --------------------------------------------------------- al cerrarse la barra
+
+/// La ventana del vigilante mientras atiende Win+E.
+pub const KEEPER_CLASS: PCWSTR = w!("BetterTaskAtajo");
+/// La carpeta Inicio del Explorador, que es lo que abre su Win+E.
+pub const WINDOWS_HOME: &str = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
+
+/// Con la barra cerrada, el Explorador no recupera Win+E hasta que vuelve a arrancar. Mientras,
+/// lo atiende el vigilante, que se queda para eso y abre el Explorador. No vuelve hasta que la
+/// barra, o quien instala, cierra su ventana. Nada que hacer si no hemos tocado el ajuste.
+pub fn keep() {
+    if cfg!(feature = "prueba") || reg_dword(OURS, NOTE).is_none() {
+        return;
+    }
+    unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(keeper), lpszClassName: KEEPER_CLASS, ..Default::default() };
+        RegisterClassW(&class);
+        let made = CreateWindowExW(
+            WS_EX_TOOLWINDOW, KEEPER_CLASS, w!("BetterTask"), WS_POPUP, 0, 0, 0, 0, None, None, None, None,
+        );
+        let Ok(hwnd) = made else { return };
+        // Si no deja, el atajo ya es del Explorador o de otro programa
+        if RegisterHotKey(Some(hwnd), 1, MOD_WIN | MOD_NOREPEAT, u32::from(b'E')).is_ok() {
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        } else {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn keeper(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_HOTKEY => {
+            let _ = std::process::Command::new("explorer.exe").arg(WINDOWS_HOME).spawn();
+            LRESULT(0)
+        }
+        // Al destruirse la ventana, el atajo queda libre
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Que el vigilante suelte Win+E y termine. Al volver, ya está libre.
+pub fn dismiss_keeper() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(KEEPER_CLASS, None) {
+            let _ = SendMessageTimeoutW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1_000, None);
+        }
     }
 }
 
@@ -167,6 +385,42 @@ mod tests {
     }
 
     // En claves propias: las pruebas no tocan las de Windows
+
+    #[test]
+    fn only_our_letter_is_added_and_taken_back() {
+        let (advanced, ours) = (r"Software\BetterTask-prueba-e4", r"Software\BetterTask-prueba-e4-nota");
+        drop_key(advanced);
+        drop_key(ours);
+        // Sin valor: se crea, y al devolverlo se va entero
+        disable(advanced, ours);
+        assert_eq!(letters(advanced), Some(("E".into(), REG_EXPAND_SZ)));
+        assert_eq!(reg_dword(ours, NOTE), Some(ADDED));
+        enable(advanced, ours);
+        assert_eq!(inside(advanced), Some((0, 0)));
+        assert_eq!(reg_dword(ours, NOTE), Some(TAKEN_BACK));
+        // Con las letras de otro, que se quedan como estaban y con su tipo
+        store(advanced, "Ve", REG_SZ);
+        disable(advanced, ours);
+        disable(advanced, ours);
+        assert_eq!(letters(advanced), Some(("VeE".into(), REG_SZ)));
+        enable(advanced, ours);
+        assert_eq!(letters(advanced), Some(("Ve".into(), REG_SZ)));
+        // Una E que ya estaba no es nuestra: no se apunta ni se quita
+        erase_note(ours);
+        assert!(!exists(ours));
+        store(advanced, "E", REG_SZ);
+        disable(advanced, ours);
+        enable(advanced, ours);
+        assert_eq!(letters(advanced), Some(("E".into(), REG_SZ)));
+        assert_eq!(reg_dword(ours, NOTE), None);
+        drop_key(advanced);
+        drop_key(ours);
+    }
+
+    #[test]
+    fn windows_says_its_build() {
+        assert!(build() >= 10_000);
+    }
 
     #[test]
     fn it_leaves_the_registry_as_it_was() {

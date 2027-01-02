@@ -44,6 +44,7 @@ use crate::paneles::calendar::{self, Calendar};
 use crate::paneles::card::{self, Card, Kind, CARD_CLASS, TRAY_ICON};
 use crate::inicio::catalog;
 use crate::sistema::front;
+use crate::sistema::wine::WINDOWS_HOME;
 use crate::barra::gfx::{Fonts, Gfx, Icon, Player, Scene, Strip, View, ART, BADGE, PLAY, SHADOW};
 use crate::comun::icons::{self, Origin};
 use crate::barra::media::{self, Cmd, Media, Song};
@@ -190,6 +191,8 @@ const WM_SOUND: u32 = WM_APP + 10;
 const ESCAPE_KEY: i32 = 1;
 /// La tecla Windows pulsada sola, según `winkey`.
 const START_KEY: i32 = 2;
+/// Win+E, cuando el Explorador lo deja libre.
+const EXPLORER_KEY: i32 = 3;
 
 // Avisos del shell sin nombre en la cabecera pública.
 const SHELL_HIGHBIT: u32 = 0x8000;
@@ -237,6 +240,8 @@ enum Ev {
     Recall,
     /// La tecla Windows.
     StartKey,
+    /// Win+E.
+    ExplorerKey,
     Catalog,
     CatalogNews,
     /// Ha llegado lo que se le pidió al ayudante sobre accesos directos.
@@ -410,6 +415,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
         }
         WM_HOTKEY if wp.0 == ESCAPE_KEY as usize => push(Ev::Escape(HWND::default())),
+        WM_HOTKEY if wp.0 == EXPLORER_KEY as usize => push(Ev::ExplorerKey),
         // Contestar 1 es decir a la ventana de configuración que el cambio está guardado
         WM_COPYDATA => {
             let Some(line) = ajustes::received(lp) else { return LRESULT(0) };
@@ -1022,6 +1028,8 @@ struct State {
     hooked: u32,
     /// Correcciones recientes del área de trabajo, para no pelearse con otro programa.
     area_fixes: (Instant, u32),
+    /// Win+E está registrado a nuestro nombre.
+    explorer_key: bool,
     light: bool,
     theme: f32,
     accent: crate::comun::paint::Color,
@@ -1182,6 +1190,7 @@ impl State {
             move_hook: HWINEVENTHOOK::default(),
             hooked: 0,
             area_fixes: (Instant::now(), 0),
+            explorer_key: false,
             light,
             theme: if light { 1.0 } else { 0.0 },
             accent: accent(),
@@ -3811,6 +3820,17 @@ impl State {
             }
             Ev::Adopt => tray::adopt(),
             Ev::StartKey => self.toggle_start(None)?,
+            Ev::ExplorerKey => {
+                self.close_start(false);
+                // Con la opción quitada, el atajo sigue siendo nuestro hasta que el Explorador
+                // vuelva a arrancar: abre el suyo, como haría él
+                if self.config.files && self.config.win_e && self.config.win_e26 {
+                    open_files(&[], WINDOWS_HOME.into());
+                } else {
+                    make_way();
+                    shell_open(&WINDOWS_HOME.into());
+                }
+            }
             Ev::Catalog => {
                 let scale = self.bars.iter().map(|b| b.scale).fold(1.0, f32::max);
                 self.read_catalog(scale);
@@ -4360,8 +4380,35 @@ impl State {
         }
     }
 
-    fn apply_win_e(&self) {
-        wine::apply(self.config.files && self.config.win_e);
+    fn apply_win_e(&mut self) {
+        let on = self.config.files && self.config.win_e;
+        wine::apply(on);
+        let on_key = on && self.config.win_e26;
+        if on_key {
+            wine::claim();
+        } else {
+            wine::release();
+        }
+        if cfg!(feature = "prueba") {
+            return;
+        }
+        // Si la atendía el vigilante de antes, que la suelte
+        wine::dismiss_keeper();
+        let wanted = on_key || wine::pending();
+        let hwnd = Some(CONTROLLER.get());
+        if wanted && !self.explorer_key {
+            // Falla mientras sea del Explorador o de otro programa: se vuelve a intentar
+            let key = unsafe { RegisterHotKey(hwnd, EXPLORER_KEY, MOD_WIN | MOD_NOREPEAT, u32::from(b'E')) };
+            self.explorer_key = key.is_ok();
+            if !self.explorer_key && !on_key {
+                wine::forget();
+            }
+        } else if !wanted && self.explorer_key {
+            unsafe {
+                let _ = UnregisterHotKey(hwnd, EXPLORER_KEY);
+            }
+            self.explorer_key = false;
+        }
     }
 
     fn mark_status(&mut self) {
@@ -4437,7 +4484,7 @@ impl State {
         let start = old.start != new.start;
         let key = start || old.games != new.games;
         let files = old.files != new.files;
-        let win_e = files || old.win_e != new.win_e;
+        let win_e = files || (old.win_e, old.win_e26) != (new.win_e, new.win_e26);
         let quick = old.quick != new.quick;
 
         let restyle = old.look != new.look;

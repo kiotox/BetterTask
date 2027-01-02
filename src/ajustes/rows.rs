@@ -1,6 +1,7 @@
 //! Qué se puede configurar. Cada opción se nombra como en `BetterTask.ini`: para añadir una
 //! basta con que exista en `Config` y con una línea aquí.
 
+use crate::sistema::wine;
 use crate::comun::settings::Config;
 use crate::comun::theme::PaletteId;
 
@@ -100,7 +101,8 @@ pub const SECTIONS: [Section; 4] = [
             row("juegos", "También en los juegos", "La tecla Windows lo abre a pantalla completa", Switch, Some("inicio")),
             row("rapida", "Configuración rápida propia", "Sonido, brillo y notificaciones", Switch, None),
             row("archivos", "Explorador de archivos propio", "Al abrir carpetas desde la barra", Switch, None),
-            row("win_e", "Win+E abre el explorador propio", "En Windows 11 26H2 se abre el de Windows", Switch, Some("archivos")),
+            row("win_e", "Win+E abre el explorador propio", "", Switch, Some("archivos")),
+            row("win_e26", "Permitir Win+E en Windows 26H2", "Cambia un ajuste de Windows; vuelve a entrar", Switch, Some("win_e")),
         ],
     },
 ];
@@ -108,7 +110,9 @@ pub const SECTIONS: [Section; 4] = [
 /// Las filas de un apartado que se enseñan ahora.
 pub fn shown(section: usize, config: &Config) -> Vec<&'static Row> {
     let custom = config.look.palette == PaletteId::Custom;
-    SECTIONS[section].rows.iter().filter(|r| custom || !r.key.starts_with("paleta_")).collect()
+    let direct = wine::direct();
+    let rows = SECTIONS[section].rows.iter().filter(|r| custom || !r.key.starts_with("paleta_"));
+    rows.filter(|r| direct || r.key != "win_e26").collect()
 }
 
 /// Dónde queda el foco que estaba en la fila `at`, de la opción `key`, cuando cambian las

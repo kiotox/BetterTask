@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::barra::{app, winlist};
 use crate::comun::util::{class_name, from_wide, reg_string, wide};
+use crate::sistema::wine;
 use crate::sistema::{guard, startup};
 use crate::{ajustes, archivos, archivos::shell};
 
@@ -150,6 +151,7 @@ pub fn uninstall(args: &[String]) -> i32 {
         }
         forget = checked;
     }
+    let had_key = wine::claimed();
     let from = folder.clone();
     let away = match with_progress(quiet, "Desinstalando BetterTask…", move || take_away(&from, forget)) {
         Ok(away) => away,
@@ -157,7 +159,7 @@ pub fn uninstall(args: &[String]) -> i32 {
     };
     if !quiet {
         let kept = format!("Tus ajustes siguen en {}, por si vuelves a instalarla.", folder.display());
-        let page = Page { title: "BetterTask se ha desinstalado", text: if forget { "" } else { &kept }, closes: true, ..Default::default() };
+        let page = Page { title: "BetterTask se ha desinstalado", text: if had_key { "Win+E volverá a abrir el Explorador cuando vuelvas a iniciar sesión." } else if forget { "" } else { &kept }, closes: true, ..Default::default() };
         page.show();
     }
     erase_after(&away);
@@ -252,6 +254,9 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     if startup::target().is_some_and(|t| same(&t, &exe)) {
         startup::set_for(&exe, false);
     }
+    // Win+E vuelve a ser del Explorador la próxima vez que arranque
+    wine::release();
+    wine::forget();
     // Un programa abierto no se puede borrar, pero sí llevar a otra carpeta de la misma unidad
     let away = std::env::temp_dir().join(format!("BetterTask-{}.exe", std::process::id()));
     let _ = std::env::set_current_dir(std::env::temp_dir());
@@ -346,7 +351,8 @@ fn windows() -> Vec<(HWND, u32, bool)> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
         let class = class_name(hwnd);
         let apart = class == archivos::CLASS_NAME || class == ajustes::CLASS_NAME;
-        if apart || class == app::CONTROLLER_CLASS.to_string().unwrap_or_default() {
+        let named = |c: PCWSTR| class == c.to_string().unwrap_or_default();
+        if apart || named(app::CONTROLLER_CLASS) || named(wine::KEEPER_CLASS) {
             (*(found.0 as *mut Vec<(HWND, u32, bool)>)).push((hwnd, owner(hwnd), apart));
         }
         BOOL(1)

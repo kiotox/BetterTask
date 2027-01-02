@@ -53,6 +53,8 @@ pub struct Config {
     pub sound: Option<Group>,
     /// Win+E abre nuestro explorador. Cambia una clave del registro mientras la barra está abierta.
     pub win_e: bool,
+    /// Permiso para cambiar el ajuste de Windows que hace falta en 26H2. Sin marcarlo no se toca.
+    pub win_e26: bool,
     /// La tecla Windows abre nuestro menú también con algo a pantalla completa.
     pub games: bool,
     /// Configuración rápida y notificaciones propias; si no, las de Windows.
@@ -87,6 +89,7 @@ impl Default for Config {
             power: None,
             sound: None,
             win_e: true,
+            win_e26: false,
             games: true,
             quick: true,
             tiles: String::new(),
@@ -144,6 +147,7 @@ impl Config {
                 "encendido" => c.power = places::named(value).filter(|g| *g != Group::Whole),
                 "sonido" => c.sound = places::named(value).filter(|g| *g != Group::Whole),
                 "win_e" => c.win_e = on,
+                "win_e26" => c.win_e26 = value == "si",
                 "juegos" => c.games = on,
                 "rapida" => c.quick = on,
                 "rapida_orden" => c.tiles = value.into(),
@@ -173,14 +177,14 @@ impl Config {
         };
         let b = |on: bool| if on { "si" } else { "no" };
         format!(
-            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nsonido={}\nwin_e={}\njuegos={}\nrapida={}\nrapida_orden={}\npaleta={}\nestilo={}\npaleta_fondo=#{:06x}\npaleta_acento=#{:06x}\npaleta_intensidad={}\npaleta_opacidad={}\n",
+            "tema={theme}\nvistas={}\nocultar={}\nflotante={}\nmonitor={}\nbandeja={}\nred={}\nvelocidad={}\nreproductor={}\nislas={}\ntamano={}\nbloqueada={}\ninicio={}\narchivos={}\npantalla={}\ncalendario={}\ntodas={}\nanclado={}\nrecientes={}\nposicion={}\nencendido={}\nsonido={}\nwin_e={}\nwin_e26={}\njuegos={}\nrapida={}\nrapida_orden={}\npaleta={}\nestilo={}\npaleta_fondo=#{:06x}\npaleta_acento=#{:06x}\npaleta_intensidad={}\npaleta_opacidad={}\n",
             b(self.previews), b(self.autohide), b(self.floating), b(self.monitor),
             b(self.tray), b(self.network), b(self.speed), b(self.player), b(self.islands),
             if self.small { "pequeno" } else { "normal" }, b(self.locked), b(self.start), b(self.files),
             if self.screen.is_empty() { "todas" } else { &self.screen }, if self.month { "mes" } else { "semana" },
             b(self.sections[0]), b(self.sections[1]), b(self.sections[2]),
             if self.docked { "bordes" } else { "libre" }, self.power.map_or("inicio", places::name),
-            self.sound.map_or("desplegable", places::name), b(self.win_e), b(self.games),
+            self.sound.map_or("desplegable", places::name), b(self.win_e), b(self.win_e26), b(self.games),
             b(self.quick), self.tiles,
             self.look.palette.key(), self.look.style.key(), self.look.back, self.look.accent,
             self.look.intensity, self.look.opacity,

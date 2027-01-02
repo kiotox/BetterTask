@@ -31,7 +31,7 @@ Sin ventanas: `BetterTask-Instalador.exe --instalar --callado` (y, si se quiere,
 | Ratón sobre una aplicación abierta | Vista previa de sus ventanas, con el nombre de la aplicación arriba; clic en una para ir a ella, y en la X de arriba a la derecha para cerrarla |
 | Arrastrar una aplicación | La cambia de sitio, en los dos monitores. Esc o soltar lejos de la barra lo cancela |
 | Arrastrar una isla por cualquier parte que no sea una aplicación (Inicio, reproductor, monitor, reloj, bordes) | La lleva a cualquier punto de su pantalla o, con «En los bordes», al borde más cercano. Alt suelta el imán y Esc la devuelve a su sitio |
-| Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio. En Windows 11 26H2, Win+E abre el de Windows |
+| Clic en la carpeta (Explorador), o Win+E | Abre el explorador de archivos propio. En Windows 11 26H2, Win+E necesita además su permiso en la configuración |
 | Clic en Inicio, o tecla Windows | Menú de inicio propio |
 | Botón ▶ del reproductor | Reproduce o pausa |
 | Clic en el resto del reproductor | Tarjeta con anterior, pausa, siguiente, progreso y volumen de esa aplicación |
@@ -104,7 +104,7 @@ Para volver a los de Windows, desactiva **Configuración rápida propia** en la 
 
 ## Explorador de archivos (alfa)
 
-Lo abren la carpeta de la barra y Win+E (en Windows 11 26H2, solo la carpeta). Va en un proceso aparte: si falla, la barra sigue. Sus ventanas salen bajo el icono de la carpeta, junto a las del Explorador de Windows. Si no puede arrancar, se abre el de Windows.
+Lo abren la carpeta de la barra y Win+E (en Windows 11 26H2, Win+E solo si lo permites). Va en un proceso aparte: si falla, la barra sigue. Sus ventanas salen bajo el icono de la carpeta, junto a las del Explorador de Windows. Si no puede arrancar, se abre el de Windows.
 
 - **Lateral**: Inicio, carpetas ancladas, Este equipo (se despliega, con el espacio de cada unidad) y Red, que solo se busca al abrirla.
 - **Ver**: iconos muy grandes, grandes, medianos o pequeños, lista, detalles, mosaicos y contenido. **Ordenar**: por nombre, fecha, tipo o tamaño, y agrupar por lo mismo; los grupos se pliegan. Cada carpeta recuerda lo suyo. Las columnas se ensanchan arrastrando su borde.
@@ -115,11 +115,20 @@ Lo abren la carpeta de la barra y Win+E (en Windows 11 26H2, solo la carpeta). V
 
 Para volver al de Windows, desactiva **Explorador de archivos propio** en la configuración. No cambia el explorador predeterminado. También se abre con `BetterTask.exe --archivos [carpeta]`; guarda sus opciones en `BetterTask-archivos.ini`, junto al `.exe`, y sus fallos en `BetterTask-archivos.log`.
 
-**Win+E** es de Windows y no se puede quedar otro programa con él, así que la barra cambia lo que abre: mientras está abierta crea en `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` la orden de abrir este explorador, solo para tu usuario. La quita al cerrarse, al fallar (el vigilante) o al desmarcar **Win+E abre el explorador propio** o **Explorador de archivos propio**, y Windows la olvida al cerrar la sesión o apagar el PC, aunque sea de golpe. Si esa orden ya es de otro programa, no la toca. También cambia lo que abre «ventana nueva» en el icono del Explorador de la barra original. Windows 11 26H2 no hace caso de esa orden: ahí Win+E abre el Explorador de Windows.
+**Win+E** es de Windows y no se puede quedar otro programa con él, así que la barra cambia lo que abre: mientras está abierta crea en `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` la orden de abrir este explorador, solo para tu usuario. La quita al cerrarse, al fallar (el vigilante) o al desmarcar **Win+E abre el explorador propio** o **Explorador de archivos propio**, y Windows la olvida al cerrar la sesión o apagar el PC, aunque sea de golpe. Si esa orden ya es de otro programa, no la toca. También cambia lo que abre «ventana nueva» en el icono del Explorador de la barra original. 
+
+Windows 11 26H2 (y 25H2 desde la compilación 26200) no hace caso de esa orden: ahí Win+E abre el Explorador de Windows **salvo que marques Permitir Win+E en Windows 26H2**, que viene sin marcar. Al marcarla, das permiso para añadir la letra `E` al valor `DisabledHotkeys` de `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, que pide al Explorador que no se quede Win+E; la barra registra entonces el atajo con `RegisterHotKey`. No hay gancho de teclado ni se leen pulsaciones. Conviene saber:
+
+- El Explorador solo lee el valor al arrancar: hace efecto **al volver a iniciar sesión**. BetterTask no reinicia el Explorador.
+- Si cierras BetterTask, o falla varias veces seguidas, el proceso `BetterTask-vigilante.exe` se queda para que Win+E abra el Explorador, como siempre.
+- Al desmarcar la opción o desinstalar se quita solo la `E` que puso BetterTask; las letras que ya hubiera, incluida una `E`, no se tocan. El Explorador recupera Win+E al volver a iniciar sesión. Tras **desinstalar**, y hasta entonces, Win+E no hace nada.
+- Si finalizas a la vez la barra y el vigilante, Win+E no hace nada hasta que abras BetterTask o vuelvas a iniciar sesión.
+- Microsoft no documenta ese valor: una actualización de Windows podría dejar de atenderlo, y cambiar ajustes del Explorador puede impedir la certificación en Microsoft Store.
+- Si vuelves a una versión anterior a la 0.19.1, desmarca antes la opción.
 
 ## Atajos de Windows
 
-La barra no cambia ninguno, salvo la tecla Windows sola y Win+E. Win+A, C, D, G, H, I, K, L, M, N, P, Q, R, S, V, X, Tab, punto, flechas, Mayús+S, Ctrl+D y Ctrl+flechas son de Windows. Win+1 a 9, Win+T y Win+B también, pero actúan sobre la barra original, que está escondida: los números siguen el orden de sus anclados, no el de esta barra, y T y B mueven el foco por algo que no se ve.
+La barra no cambia ninguno, salvo la tecla Windows sola y Win+E (en 26H2, con Win+E cambian también las combinaciones del Explorador que usan la E con la tecla Windows). Win+A, C, D, G, H, I, K, L, M, N, P, Q, R, S, V, X, Tab, punto, flechas, Mayús+S, Ctrl+D y Ctrl+flechas son de Windows. Win+1 a 9, Win+T y Win+B también, pero actúan sobre la barra original, que está escondida: los números siguen el orden de sus anclados, no el de esta barra, y T y B mueven el foco por algo que no se ve.
 
 ## Mover las islas
 

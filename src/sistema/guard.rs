@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
 
-use crate::sistema::taskbar;
+use crate::sistema::{taskbar, wine};
 use crate::comun::util;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -76,7 +76,7 @@ fn wait(process: HANDLE) -> Option<u32> {
 /// El proceso vigilante.
 pub fn run(mut pid: u32) {
     let mut tries = 0;
-    loop {
+    let off = loop {
         let born = Instant::now();
         let code = open(pid).and_then(wait);
         // Al apagar o cerrar la sesión se van todos: no hay nada que reabrir
@@ -88,18 +88,24 @@ pub fn run(mut pid: u32) {
                 let bar = std::env::current_exe().map(|e| e.with_file_name(BAR));
                 match bar.ok().and_then(|exe| detached(&exe, &["--vigilada", &std::process::id().to_string()])) {
                     Some(new) => pid = new,
-                    None => break,
+                    None => break leaving,
                 }
             }
             Next::Leave => return,
             Next::Restore if code.is_some_and(|c| c != DONE as u32) => {
                 util::log("la barra se ha cerrado varias veces seguidas: vuelve la de Windows");
-                break;
+                // Sin barra nadie atendería Win+E
+                wine::release();
+                break leaving;
             }
-            _ => break,
+            _ => break leaving,
         }
-    }
+    };
     taskbar::restore();
+    // Si lo habíamos quitado al Explorador, Win+E no puede quedarse sin nadie que lo atienda
+    if !off {
+        wine::keep();
+    }
 }
 
 /// Abre el vigilante de esta barra. Devuelve su identificador.
