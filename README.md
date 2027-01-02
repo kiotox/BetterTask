@@ -119,6 +119,7 @@ Para volver al de Windows, desactiva **Explorador de archivos propio** en la con
 
 Windows 11 26H2 (y 25H2 desde la compilación 26200) no hace caso de esa orden: ahí Win+E abre el Explorador de Windows **salvo que marques Permitir Win+E en Windows 26H2**, que viene sin marcar. Al marcarla, das permiso para añadir la letra `E` al valor `DisabledHotkeys` de `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, que pide al Explorador que no se quede Win+E; la barra registra entonces el atajo con `RegisterHotKey`. No hay gancho de teclado ni se leen pulsaciones. Conviene saber:
 
+- Necesita **Iniciar con Windows**: sin él no se toca el valor, y al desactivarlo se devuelve.
 - El Explorador solo lee el valor al arrancar: hace efecto **al volver a iniciar sesión**. BetterTask no reinicia el Explorador.
 - Si cierras BetterTask, o falla varias veces seguidas, el proceso `BetterTask-vigilante.exe` se queda para que Win+E abra el Explorador, como siempre.
 - Al desmarcar la opción o desinstalar se quita solo la `E` que puso BetterTask; las letras que ya hubiera, incluida una `E`, no se tocan. El Explorador recupera Win+E al volver a iniciar sesión. Tras **desinstalar**, y hasta entonces, Win+E no hace nada.

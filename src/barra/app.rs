@@ -44,6 +44,7 @@ use crate::paneles::calendar::{self, Calendar};
 use crate::paneles::card::{self, Card, Kind, CARD_CLASS, TRAY_ICON};
 use crate::inicio::catalog;
 use crate::sistema::front;
+use crate::sistema::startup;
 use crate::sistema::wine::WINDOWS_HOME;
 use crate::barra::gfx::{Fonts, Gfx, Icon, Player, Scene, Strip, View, ART, BADGE, PLAY, SHADOW};
 use crate::comun::icons::{self, Origin};
@@ -169,6 +170,9 @@ const T_KEY: usize = 18;
 const T_FRONT: usize = 19;
 const T_TIP: usize = 20;
 const T_NOTICES: usize = 21;
+const T_WINE: usize = 22;
+/// Esperas entre intentos de quedarse con Win+E cuando aún no está libre.
+const WINE_WAITS: [u32; 4] = [1_000, 3_000, 8_000, 20_000];
 /// Lo que tarda el texto de ayuda, y al pasar de un icono a otro.
 const TIP_MS: u32 = 450;
 const TIP_AGAIN_MS: u32 = 80;
@@ -242,6 +246,7 @@ enum Ev {
     StartKey,
     /// Win+E.
     ExplorerKey,
+    ExplorerKeyRetry,
     Catalog,
     CatalogNews,
     /// Ha llegado lo que se le pidió al ayudante sobre accesos directos.
@@ -344,6 +349,7 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 T_CARD_CLOSE => push(Ev::CardClose),
                 T_PERF => push(Ev::Perf),
                 T_AREA => push(Ev::FixArea),
+                T_WINE => push(Ev::ExplorerKeyRetry),
                 T_TRAY => push(Ev::Tray),
                 T_NET => push(Ev::Network),
                 T_ADOPT => push(Ev::Adopt),
@@ -1030,6 +1036,7 @@ struct State {
     area_fixes: (Instant, u32),
     /// Win+E está registrado a nuestro nombre.
     explorer_key: bool,
+    explorer_tries: usize,
     light: bool,
     theme: f32,
     accent: crate::comun::paint::Color,
@@ -1191,6 +1198,7 @@ impl State {
             hooked: 0,
             area_fixes: (Instant::now(), 0),
             explorer_key: false,
+            explorer_tries: 0,
             light,
             theme: if light { 1.0 } else { 0.0 },
             accent: accent(),
@@ -3820,6 +3828,14 @@ impl State {
             }
             Ev::Adopt => tray::adopt(),
             Ev::StartKey => self.toggle_start(None)?,
+            Ev::ExplorerKeyRetry => {
+                if self.apply_win_e() {
+                    self.explorer_tries += 1;
+                    if let Some(&wait) = WINE_WAITS.get(self.explorer_tries) {
+                        self.later(T_WINE, wait);
+                    }
+                }
+            }
             Ev::ExplorerKey => {
                 self.close_start(false);
                 // Con la opción quitada, el atajo sigue siendo nuestro hasta que el Explorador
@@ -4041,7 +4057,7 @@ impl State {
             Ev::WorkArea => self.later(T_AREA, 400),
             Ev::FixArea => {
                 // Aquí ya se ha ido el vigilante de una barra anterior, que lo quitaría
-                self.apply_win_e();
+                let _ = self.apply_win_e();
                 if self.area_fixes.0.elapsed() > Duration::from_secs(30) {
                     self.area_fixes = (Instant::now(), 0);
                 }
@@ -4108,9 +4124,7 @@ impl State {
             Ev::ExplorerRestarted if self.original.is_some() && taskbar::primary() == self.original => {}
             Ev::ExplorerRestarted => {
                 // El Explorador nuevo puede haber soltado Win+E, o haberlo recuperado
-                self.apply_win_e();
-                // Por si aún no había soltado el anterior
-                self.later(T_AREA, 3_000);
+                self.retry_win_e();
                 self.take_over();
                 tray::raise();
                 self.announce_tray = true;
@@ -4384,35 +4398,46 @@ impl State {
         }
     }
 
-    fn apply_win_e(&mut self) {
+    /// Lo intenta ahora y, si aún no está libre, otra vez más tarde.
+    fn retry_win_e(&mut self) {
+        self.explorer_tries = 0;
+        if self.apply_win_e() {
+            self.later(T_WINE, WINE_WAITS[0]);
+        }
+    }
+
+    /// Devuelve si queremos Win+E y no lo tenemos.
+    fn apply_win_e(&mut self) -> bool {
         let on = self.config.files && self.config.win_e;
         wine::apply(on);
-        let on_key = on && self.config.win_e26;
+        // Sin arrancar con Windows, al volver a iniciar sesión no habría quien lo atendiera
+        let on_key = on && self.config.win_e26 && startup::enabled();
         if on_key {
             wine::claim();
         } else {
             wine::release();
         }
         if cfg!(feature = "prueba") {
-            return;
+            return false;
         }
         // Si la atendía el vigilante de antes, que la suelte
         wine::dismiss_keeper();
-        let wanted = on_key || wine::pending();
+        if !on_key && wine::explorer_back() {
+            wine::forget();
+        }
+        let wanted = on_key || wine::noted();
         let hwnd = Some(CONTROLLER.get());
         if wanted && !self.explorer_key {
             // Falla mientras sea del Explorador o de otro programa: se vuelve a intentar
             let key = unsafe { RegisterHotKey(hwnd, EXPLORER_KEY, MOD_WIN | MOD_NOREPEAT, u32::from(b'E')) };
             self.explorer_key = key.is_ok();
-            if !self.explorer_key && !on_key {
-                wine::forget();
-            }
         } else if !wanted && self.explorer_key {
             unsafe {
                 let _ = UnregisterHotKey(hwnd, EXPLORER_KEY);
             }
             self.explorer_key = false;
         }
+        wanted && !self.explorer_key
     }
 
     fn mark_status(&mut self) {
@@ -4532,7 +4557,7 @@ impl State {
             self.later(T_RESCAN, 0);
         }
         if win_e {
-            self.apply_win_e();
+            self.retry_win_e();
         }
         if quick {
             self.mark_item(QUICK);

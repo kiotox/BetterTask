@@ -23,6 +23,7 @@ use crate::comun::paint::{Brush, Color, Painter, Rect, Skin};
 use crate::comun::settings::{accent, rgba, Config, Palette};
 use crate::comun::theme::{Appearance, PaletteId, System};
 use crate::comun::util;
+use crate::sistema::wine;
 use crate::sistema::{guard, startup};
 
 // Medidas, en puntos
@@ -550,6 +551,13 @@ impl App {
         let was = self.on(row);
         if row.kind == Kind::Startup {
             startup::set(!was);
+            // Win+E en 26H2 solo vale arrancando con Windows
+            let c = Config::load();
+            if was {
+                wine::release();
+            } else if c.files && c.win_e && c.win_e26 {
+                wine::claim();
+            }
             self.startup = startup::enabled();
             self.failed = self.startup == was;
         } else {

@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
 
-use crate::sistema::{taskbar, wine};
+use crate::sistema::{startup, taskbar, wine};
 use crate::comun::util;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -88,11 +88,14 @@ pub fn run(mut pid: u32) {
                 let bar = std::env::current_exe().map(|e| e.with_file_name(BAR));
                 match bar.ok().and_then(|exe| detached(&exe, &["--vigilada", &std::process::id().to_string()])) {
                     Some(new) => pid = new,
-                    None => break leaving,
+                    None => {
+                        wine::release();
+                        break leaving;
+                    }
                 }
             }
             Next::Leave => return,
-            Next::Restore if code.is_some_and(|c| c != DONE as u32) => {
+            Next::Restore if code != Some(DONE as u32) => {
                 util::log("la barra se ha cerrado varias veces seguidas: vuelve la de Windows");
                 // Sin barra nadie atendería Win+E
                 wine::release();
@@ -101,11 +104,21 @@ pub fn run(mut pid: u32) {
             _ => break leaving,
         }
     };
+    // Sin arrancar con Windows, la próxima sesión no habría quien atendiera Win+E
+    if !startup::enabled() {
+        wine::release();
+    }
     taskbar::restore();
     // Si lo habíamos quitado al Explorador, Win+E no puede quedarse sin nadie que lo atienda
     if !off {
         wine::keep();
     }
+}
+
+/// Deja un vigilante solo para atender Win+E, sin barra.
+pub fn hold(exe: &Path) {
+    let named = copy(exe);
+    let _ = detached(named.as_deref().unwrap_or(exe), &["--atajo"]);
 }
 
 /// Abre el vigilante de esta barra. Devuelve su identificador.

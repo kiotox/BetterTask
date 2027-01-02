@@ -46,6 +46,7 @@ fn main() {
                 guard::run(pid);
             }
         }
+        Some("--atajo") => sistema::wine::keep(),
         Some("--abrir") => std::process::exit(guard::launch(&args[1..])),
         Some(ask @ ("--icons" | "--links" | "--catalog" | "--acceso" | "--elegir")) => {
             unsafe {

@@ -191,12 +191,17 @@ fn put(folder: &Path, at_logon: bool) -> Result<bool, String> {
     let exe = folder.join(guard::BAR);
     let before = bar().or_else(startup::target);
     let was_open = bar().is_some();
+    // Si solo quedaba quien atiende Win+E, hay que reponerlo al terminar
+    let kept = wine::keeping() && !was_open;
     close(folder, true)?;
     let copied = copy(&me, &exe, folder);
     if let Err(e) = copied {
         // Quien estaba usando la de antes no se queda sin ella
         if let Some(old) = before.filter(|old| was_open && old.exists()) {
             guard::detached(&old, &[]);
+        }
+        if kept && exe.exists() {
+            guard::hold(&exe);
         }
         return Err(format!("No se ha podido escribir en {}.\n\n{e}", folder.display()));
     }
@@ -212,6 +217,12 @@ fn put(folder: &Path, at_logon: bool) -> Result<bool, String> {
         }
     }
     startup::set_for(&exe, at_logon);
+    if !at_logon {
+        wine::release();
+    }
+    if kept {
+        guard::hold(&exe);
+    }
     Ok(was_open)
 }
 
@@ -225,7 +236,16 @@ fn copy(me: &Path, exe: &Path, folder: &Path) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let new = exe.with_extension("nuevo");
     std::fs::write(&new, std::fs::read(me)?)?;
-    std::fs::rename(&new, exe).inspect_err(|_| {
+    // El de antes puede tardar un momento en soltarse después de cerrar sus ventanas
+    let mut moved = std::fs::rename(&new, exe);
+    for _ in 0..20 {
+        if moved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        moved = std::fs::rename(&new, exe);
+    }
+    moved.inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })
 }
@@ -254,8 +274,12 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     if startup::target().is_some_and(|t| same(&t, &exe)) {
         startup::set_for(&exe, false);
     }
-    // Win+E vuelve a ser del Explorador la próxima vez que arranque
-    wine::release();
+    // Win+E vuelve a ser del Explorador la próxima vez que arranque. Si no se puede devolver, no
+    // se desinstala: quedaría sin nadie
+    if !wine::release() {
+        guard::hold(&exe);
+        return Err("No se ha podido devolver Win+E a Windows. Quita la letra E del valor DisabledHotkeys, en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced, y vuelve a probar.".into());
+    }
     wine::forget();
     // Un programa abierto no se puede borrar, pero sí llevar a otra carpeta de la misma unidad
     let away = std::env::temp_dir().join(format!("BetterTask-{}.exe", std::process::id()));

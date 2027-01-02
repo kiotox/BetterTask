@@ -16,7 +16,9 @@
 //! cuáles se han creado para borrar esas y ninguna más.
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, FILETIME, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_NOREPEAT, MOD_WIN};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -30,6 +32,8 @@ const DISABLED: &str = "DisabledHotkeys";
 /// el Explorador no ha vuelto a arrancar, así que sigue sin quedarse el atajo.
 const OURS: &str = r"Software\BetterTask";
 const NOTE: &str = "WinE";
+/// Cuándo se devolvió, para saber si el Explorador de ahora ha arrancado después.
+const WHEN: &str = "WinEWhen";
 const ADDED: u32 = 1;
 const TAKEN_BACK: u32 = 2;
 /// Desde esta compilación el Explorador no hace caso de la orden de la rama del usuario.
@@ -81,16 +85,50 @@ pub fn claimed() -> bool {
 }
 
 /// Devuelve Win+E al Explorador para la próxima vez que arranque, si se lo habíamos quitado.
-pub fn release() {
-    if cfg!(not(feature = "prueba")) {
-        enable(ADVANCED, OURS);
-    }
+/// Falso si no se ha podido: la nota se queda y hay que volver a intentarlo.
+pub fn release() -> bool {
+    cfg!(feature = "prueba") || enable(ADVANCED, OURS)
 }
 
-/// Lo hemos devuelto, pero puede que el Explorador aún no lo haya cogido: mientras, Win+E no
-/// haría nada si no lo atendiera la barra.
-pub fn pending() -> bool {
-    reg_dword(OURS, NOTE) == Some(TAKEN_BACK)
+/// Hemos tocado el ajuste y puede que el Explorador no tenga Win+E: mientras, no haría nada si
+/// no lo atendiera la barra.
+pub fn noted() -> bool {
+    reg_dword(OURS, NOTE).is_some()
+}
+
+/// Ya está devuelto y el Explorador de ahora ha arrancado después: Win+E vuelve a ser suyo.
+pub fn explorer_back() -> bool {
+    if reg_dword(OURS, NOTE) != Some(TAKEN_BACK) {
+        return false;
+    }
+    let (key, name) = (wide(OURS), wide(WHEN));
+    let mut when = 0u64;
+    let mut size = 8u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_QWORD, None,
+            Some(&mut when as *mut u64 as *mut _), Some(&mut size),
+        )
+    };
+    read.is_ok() && shell_started().is_some_and(|t| t > when)
+}
+
+fn ticks(time: FILETIME) -> u64 {
+    u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+}
+
+/// Cuándo arrancó el Explorador que hace de escritorio.
+fn shell_started() -> Option<u64> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = [FILETIME::default(); 4];
+        let [born, end, kernel, user] = &mut t;
+        let read = GetProcessTimes(process, born, end, kernel, user);
+        let _ = CloseHandle(process);
+        read.ok().map(|_| ticks(t[0]))
+    }
 }
 
 /// Ya no hace falta recordar nada.
@@ -147,12 +185,16 @@ fn disable(advanced: &str, ours: &str) {
     }
 }
 
-fn enable(advanced: &str, ours: &str) {
+fn enable(advanced: &str, ours: &str) -> bool {
     if reg_dword(ours, NOTE) != Some(ADDED) {
-        return;
+        return true;
     }
-    let Some((all, kind)) = letters(advanced) else { return };
-    let rest = all.replace('E', "");
+    let Some((all, kind)) = letters(advanced) else {
+        log("Win+E: no se entiende DisabledHotkeys, no se toca");
+        return false;
+    };
+    // Solo una: si alguien ha añadido otra después, es suya
+    let rest = all.replacen('E', "", 1);
     let done = if rest == all {
         true
     } else if rest.is_empty() {
@@ -162,9 +204,19 @@ fn enable(advanced: &str, ours: &str) {
         store(advanced, &rest, kind)
     };
     // Si no se ha podido quitar, sigue apuntada como nuestra y se intentará otra vez
-    if done {
-        note(ours, TAKEN_BACK);
+    if !done {
+        log("Win+E: no se ha podido quitar la E de DisabledHotkeys");
+        return false;
     }
+    let (key, name) = (wide(ours), wide(WHEN));
+    let now = ticks(unsafe { GetSystemTimeAsFileTime() });
+    unsafe {
+        let _ = RegSetKeyValueW(
+            HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_QWORD.0,
+            Some(&now as *const u64 as *const _), 8,
+        );
+    }
+    note(ours, TAKEN_BACK)
 }
 
 fn store(key: &str, value: &str, kind: REG_VALUE_TYPE) -> bool {
@@ -190,9 +242,12 @@ fn note(ours: &str, what: u32) -> bool {
 }
 
 fn erase_note(ours: &str) {
-    let (key, name) = (wide(ours), wide(NOTE));
-    unsafe {
-        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    let key = wide(ours);
+    for name in [NOTE, WHEN] {
+        let name = wide(name);
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+        }
     }
     if empty(ours) {
         unsafe {
@@ -221,7 +276,7 @@ pub fn keep() {
         let made = CreateWindowExW(
             WS_EX_TOOLWINDOW, KEEPER_CLASS, w!("BetterTask"), WS_POPUP, 0, 0, 0, 0, None, None, None, None,
         );
-        let Ok(hwnd) = made else { return };
+        let Ok(hwnd) = made else { return log("Win+E: no se ha podido quedar el vigilante atendiéndolo") };
         // Si no deja, el atajo ya es del Explorador o de otro programa
         if RegisterHotKey(Some(hwnd), 1, MOD_WIN | MOD_NOREPEAT, u32::from(b'E')).is_ok() {
             let mut msg = MSG::default();
@@ -247,6 +302,11 @@ unsafe extern "system" fn keeper(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+/// Si el vigilante lo está atendiendo ahora.
+pub fn keeping() -> bool {
+    unsafe { FindWindowW(KEEPER_CLASS, None) }.is_ok()
 }
 
 /// Que el vigilante suelte Win+E y termine. Al volver, ya está libre.
@@ -395,7 +455,7 @@ mod tests {
         disable(advanced, ours);
         assert_eq!(letters(advanced), Some(("E".into(), REG_EXPAND_SZ)));
         assert_eq!(reg_dword(ours, NOTE), Some(ADDED));
-        enable(advanced, ours);
+        assert!(enable(advanced, ours));
         assert_eq!(inside(advanced), Some((0, 0)));
         assert_eq!(reg_dword(ours, NOTE), Some(TAKEN_BACK));
         // Con las letras de otro, que se quedan como estaban y con su tipo
@@ -405,6 +465,11 @@ mod tests {
         assert_eq!(letters(advanced), Some(("VeE".into(), REG_SZ)));
         enable(advanced, ours);
         assert_eq!(letters(advanced), Some(("Ve".into(), REG_SZ)));
+        // Si alguien añade otra E detrás de la nuestra, la suya se queda
+        disable(advanced, ours);
+        store(advanced, "VeEE", REG_SZ);
+        assert!(enable(advanced, ours));
+        assert_eq!(letters(advanced), Some(("VeE".into(), REG_SZ)));
         // Una E que ya estaba no es nuestra: no se apunta ni se quita
         erase_note(ours);
         assert!(!exists(ours));
