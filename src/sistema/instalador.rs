@@ -223,8 +223,10 @@ fn replace(me: &Path, folder: &Path, exe: &Path, before: Option<PathBuf>, was_op
             let _ = make_link(exe, arg, about, &link);
         }
     }
-    // Sin devolver Win+E no se deja de arrancar: no habría quien lo atendiera
-    let at_logon = at_logon || !wine::release();
+    // Sin devolver Win+E no se deja de arrancar: no habría quien lo atendiera. Si ya estaba
+    // apagado, no se enciende
+    // Startup stays on if Win+E cannot be given back, but is never turned on if it was off
+    let at_logon = at_logon || (startup::enabled() && !wine::release());
     startup::set_for(exe, at_logon);
     if !startup::enabled() {
         wine::release();

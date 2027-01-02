@@ -215,6 +215,12 @@ fn enable(advanced: &str, ours: &str) -> bool {
         log("Win+E: no se entiende DisabledHotkeys, no se toca");
         return false;
     };
+    // Si no se puede escribir en lo nuestro, no se toca lo de Windows
+    // If our own key cannot be written, leave the Windows one alone
+    if !date(ours) {
+        log("Win+E: no se puede apuntar la devolución, no se toca");
+        return false;
+    }
     // Solo una: si alguien ha añadido otra después, es suya
     let rest = all.replacen('E', "", 1);
     let done = if rest == all {
@@ -230,21 +236,31 @@ fn enable(advanced: &str, ours: &str) -> bool {
         log("Win+E: no se ha podido quitar la E de DisabledHotkeys");
         return false;
     }
+    // La hora, otra vez: cuenta desde que la E ya no está
+    // The time again: it counts from when the E is gone
+    if date(ours) && note(ours, TAKEN_BACK) {
+        return true;
+    }
+    // Sin apuntarlo, una E que pusiera después la persona parecería nuestra: se deja como estaba
+    // Unrecorded, an E the user added later would look like ours: put it back as it was
+    log("Win+E: no se ha podido apuntar la devolución");
+    if rest != all && !store(advanced, &all, kind) {
+        log("Win+E: no se ha podido reponer la E en DisabledHotkeys");
+    }
+    false
+}
+
+/// La hora de la devolución.
+fn date(ours: &str) -> bool {
     let (key, name) = (wide(ours), wide(WHEN));
     let now = ticks(unsafe { GetSystemTimeAsFileTime() });
-    let dated = unsafe {
+    unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), REG_QWORD.0,
             Some(&now as *const u64 as *const _), 8,
         )
         .is_ok()
-    };
-    // La E ya no está: aunque no se pueda apuntar, está devuelto. La nota de antes se queda y
-    // la barra lo sigue atendiendo
-    if !dated || !note(ours, TAKEN_BACK) {
-        log("Win+E: devuelto, pero no se ha podido apuntar");
     }
-    true
 }
 
 fn store(key: &str, value: &str, kind: REG_VALUE_TYPE) -> bool {
