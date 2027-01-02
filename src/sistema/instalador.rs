@@ -223,6 +223,8 @@ fn replace(me: &Path, folder: &Path, exe: &Path, before: Option<PathBuf>, was_op
             let _ = make_link(exe, arg, about, &link);
         }
     }
+    // Sin devolver Win+E no se deja de arrancar: no habría quien lo atendiera
+    let at_logon = at_logon || !wine::release();
     startup::set_for(exe, at_logon);
     if !startup::enabled() {
         wine::release();
@@ -278,7 +280,10 @@ fn take_away(folder: &Path, forget: bool) -> Result<PathBuf, String> {
     // se desinstala: quedaría sin nadie
     if !wine::release() {
         // Se queda instalada, arrancando con Windows como antes, y atendiéndolo
-        guard::hold(&exe, folder);
+        if !guard::hold(&exe, folder) {
+            // Sin vigilante, que lo atienda la barra
+            guard::detached(&exe, &[]);
+        }
         return Err("No se ha podido devolver Win+E a Windows. Quita la letra E del valor DisabledHotkeys, en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced, y vuelve a probar.".into());
     }
     wine::forget();

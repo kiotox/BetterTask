@@ -158,6 +158,8 @@ pub enum System {
     Security,
     Sound,
     Microphone,
+    /// El aviso de Windows Update: sin la barra original, su clic no lleva a ninguna parte.
+    Update,
 }
 
 /// Página de la aplicación Seguridad de Windows.
@@ -168,10 +170,11 @@ const fn guid(value: u128) -> u128 {
     unsafe { std::mem::transmute::<GUID, u128>(GUID::from_u128(value)) }
 }
 
-const SYSTEM: [(u128, System); 3] = [
+const SYSTEM: [(u128, System); 4] = [
     (guid(0xBA82E2DC_F405_47AD_B032_CF0FAA0E3933), System::Security),
     (guid(0x7820AE73_23E3_4229_82C1_E41CB67D5B9C), System::Sound),
     (guid(0x7820AE82_23E3_4229_82C1_E41CB67D5B9C), System::Microphone),
+    (guid(0x7820AE81_23E3_4229_82C1_E41CB67D5B9C), System::Update),
 ];
 
 fn system_of(key: &Key, name: &str) -> Option<System> {

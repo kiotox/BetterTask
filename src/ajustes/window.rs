@@ -550,7 +550,10 @@ impl App {
     fn flip(&mut self, row: &'static Row) {
         let was = self.on(row);
         if row.kind == Kind::Startup {
-            startup::set(!was);
+            // Antes de dejar de arrancar se devuelve Win+E; si no se puede, se sigue arrancando
+            if !was || wine::release() {
+                startup::set(!was);
+            }
             // Win+E en 26H2 solo vale arrancando con Windows
             self.startup = startup::enabled();
             self.failed = self.startup == was;

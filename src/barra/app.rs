@@ -3310,6 +3310,7 @@ impl State {
             tray::System::Sound => return self.open_quick(bar, QUICK, Tab::Settings, Only::Sound),
             tray::System::Microphone => return self.open_quick(bar, QUICK, Tab::Settings, Only::Mic),
             tray::System::Security => shell_open(&tray::SECURITY.into()),
+            tray::System::Update => shell_open(&"ms-settings:windowsupdate".into()),
         }
         Ok(())
     }

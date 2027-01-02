@@ -239,7 +239,12 @@ fn enable(advanced: &str, ours: &str) -> bool {
         )
         .is_ok()
     };
-    dated && note(ours, TAKEN_BACK)
+    // La E ya no está: aunque no se pueda apuntar, está devuelto. La nota de antes se queda y
+    // la barra lo sigue atendiendo
+    if !dated || !note(ours, TAKEN_BACK) {
+        log("Win+E: devuelto, pero no se ha podido apuntar");
+    }
+    true
 }
 
 fn store(key: &str, value: &str, kind: REG_VALUE_TYPE) -> bool {
@@ -266,8 +271,9 @@ fn note(ours: &str, what: u32) -> bool {
 
 fn erase_when(ours: &str) {
     let (key, name) = (wide(ours), wide(WHEN));
-    unsafe {
-        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    let done = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr())) };
+    if done.is_err() && done != ERROR_FILE_NOT_FOUND {
+        log("Win+E: no se ha podido borrar la fecha de la devolución");
     }
 }
 
@@ -297,7 +303,7 @@ pub const WINDOWS_HOME: &str = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
 /// lo atiende el vigilante, que se queda para eso y abre el Explorador. No vuelve hasta que la
 /// barra, o quien instala, cierra su ventana. Nada que hacer si no hemos tocado el ajuste.
 pub fn keep() {
-    if cfg!(feature = "prueba") || reg_dword(OURS, NOTE).is_none() {
+    if cfg!(feature = "prueba") || !noted() {
         return;
     }
     unsafe {
