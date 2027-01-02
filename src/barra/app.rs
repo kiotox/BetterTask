@@ -4107,6 +4107,8 @@ impl State {
             // Otros programas también mandan este aviso
             Ev::ExplorerRestarted if self.original.is_some() && taskbar::primary() == self.original => {}
             Ev::ExplorerRestarted => {
+                // El Explorador nuevo puede haber soltado Win+E, o haberlo recuperado
+                self.apply_win_e();
                 self.take_over();
                 tray::raise();
                 self.announce_tray = true;
