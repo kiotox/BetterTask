@@ -608,7 +608,7 @@ fn overlap(i: i32, a: f32, b: f32) -> f32 {
     ((i + 1) as f32).min(b).max(i as f32) - (i as f32).max(a).min((i + 1) as f32).min(b.max(i as f32))
 }
 
-fn premultiply(c: Color, cover: f32) -> [u8; 4] {
+pub fn premultiply(c: Color, cover: f32) -> [u8; 4] {
     let a = (c.a * cover).clamp(0.0, 1.0) * 255.0;
     [c.b, c.g, c.r, 1.0].map(|v| (v.clamp(0.0, 1.0) * a + 0.5) as u8)
 }

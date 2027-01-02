@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
-use crate::comun::paint::{Color, Skin};
+use crate::comun::paint::{premultiply, Color, Skin};
 use crate::comun::util::reg_dword;
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -21,6 +21,8 @@ const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Per
 const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_CONTRAST: f32 = 3.0;
 const ACCENT_CONTRAST: f32 = 4.5;
+/// Lo que se pide de más a lo translúcido, por los redondeos de Windows al componerlo.
+const SPARE: f32 = 1.01;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PaletteId {
@@ -384,6 +386,7 @@ fn material(light: bool, back: Color, inks: [Color; 3], look: &Appearance, syste
             let alpha = readable_alpha(wanted, fills.as_flattened(), back, inks);
             alpha.map(|alpha| (top, bottom, shine, grain, alpha))
         })
+        // No se llega: sobre el fondo liso y opaco cumplen todas las tintas que elegimos
         .unwrap_or((back, back, 0.0, 0.0, 1.0));
     let white = |a: f32| Color { a, ..WHITE };
     let black = |a: f32| Color { a, ..BLACK };
@@ -404,18 +407,30 @@ pub fn grained(c: Color, by: f32) -> Color {
     Color { r: add(c.r), g: add(c.g), b: add(c.b), a: c.a }
 }
 
+/// Lo que se ve de un color con esa opacidad sobre otro opaco, redondeado a ocho bits como lo
+/// pintan el pintor y Windows.
+fn composed(color: Color, a: f32, behind: Color) -> Color {
+    let [b, g, r, alpha] = premultiply(Color { a, ..color }, 1.0);
+    let keep = 255 - alpha as u32;
+    let on = |front: u8, under: f32| (front as u32 + ((under * 255.0) as u32 * keep + 127) / 255).min(255) as f32 / 255.0;
+    Color { r: on(r, behind.r), g: on(g, behind.g), b: on(b, behind.b), a: 1.0 }
+}
+
 /// La menor opacidad, a partir de la pedida, con la que se lee sobre blanco y sobre negro. Nada
 /// si no se lee ni opaca.
 fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accent]: [Color; 3]) -> Option<f32> {
     // El de Windows, en la barra acoplada, puede no verse ni sobre el fondo opaco: no cuenta
     let mark = contrast(accent, back) >= MUTED_CONTRAST;
+    let [text, muted, accent] = [text, muted, accent].map(|ink| composed(ink, 1.0, BLACK));
+    // Opaco, el fondo liso es el de siempre: no hace falta margen
     let reads = |a: f32| {
         fills.iter().all(|fill| {
+            let spare = if a >= 1.0 && *fill == back { 1.0 } else { SPARE };
             [BLACK, WHITE].into_iter().all(|behind| {
-                let seen = mix(behind, *fill, a);
-                contrast(text, seen) >= TEXT_CONTRAST
-                    && contrast(muted, seen) >= MUTED_CONTRAST
-                    && (!mark || contrast(accent, seen) >= MUTED_CONTRAST)
+                let seen = composed(*fill, a, behind);
+                contrast(text, seen) >= TEXT_CONTRAST * spare
+                    && contrast(muted, seen) >= MUTED_CONTRAST * spare
+                    && (!mark || contrast(accent, seen) >= MUTED_CONTRAST * spare)
             })
         })
     };
@@ -426,6 +441,8 @@ fn readable_alpha(wanted: f32, fills: &[Color], back: Color, [text, muted, accen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comun::paint::{Painter, Rect};
+    use windows::Win32::Foundation::RECT;
 
     fn look(palette: PaletteId, style: Style) -> Appearance {
         Appearance { palette, style, ..Default::default() }
@@ -495,6 +512,47 @@ mod tests {
                     // El de siempre en la barra acoplada es el de Windows, que no elegimos
                     if l.palette != PaletteId::Current {
                         assert!(contrast(p.accent, p.back) >= ACCENT_CONTRAST - 0.01, "{l:?} {t} acento");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Se pinta de verdad y se mide cada punto de dentro, ya en ocho bits, sobre blanco y negro.
+    #[test]
+    fn what_is_really_painted_can_be_read() {
+        let painter = Painter::new().unwrap();
+        let (w, h) = (24, 40);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        // Lo encontrado en las revisiones: el reflejo y el redondeo dejaban el acento justo debajo
+        let grey = Appearance { back: 0x282828, accent: 0x8E8E8E, intensity: 100, ..look(PaletteId::Custom, Style::Glass) };
+        let mut cases = vec![(grey, true, 0x0078D4), (look(PaletteId::Current, Style::Glass), false, 0x666666)];
+        for style in [Style::Acrylic, Style::Glass] {
+            for palette in PaletteId::ALL {
+                cases.push((look(palette, style), true, 0x0078D4));
+                cases.push((look(palette, style), false, 0x0078D4));
+            }
+        }
+        for (l, floating, windows) in cases {
+            for t in [0.0, 1.0] {
+                let p = Palette::new(t, rgba(windows, 1.0), floating, &l, &System::default());
+                let m = p.material.unwrap();
+                unsafe { painter.begin(pixels.as_mut_ptr(), w, h, RECT { left: 0, top: 0, right: w, bottom: h }) };
+                painter.clear(Color::default());
+                painter.panel(&Rect { left: 0.0, top: 0.0, right: w as f32, bottom: h as f32 }, 0.0, &m.skin(1.0, false));
+                painter.end();
+                let marked = contrast(p.accent, p.back) >= MUTED_CONTRAST;
+                for y in 1..h - 1 {
+                    for x in 1..w - 1 {
+                        let px = &pixels[((y * w + x) * 4) as usize..][..4];
+                        for behind in [0u32, 255] {
+                            let on = |c: u8| (c as u32 + (behind * (255 - px[3] as u32) + 127) / 255).min(255) as f32 / 255.0;
+                            let seen = Color { r: on(px[2]), g: on(px[1]), b: on(px[0]), a: 1.0 };
+                            let enough = |ink: Color, least: f32| contrast(composed(ink, 1.0, BLACK), seen) >= least;
+                            assert!(enough(p.text, TEXT_CONTRAST), "{l:?} {t} texto en {x},{y}");
+                            assert!(enough(p.muted, MUTED_CONTRAST), "{l:?} {t} secundario en {x},{y}");
+                            assert!(!marked || enough(p.accent, MUTED_CONTRAST), "{l:?} {floating} {t} marca en {x},{y}");
+                        }
                     }
                 }
             }
