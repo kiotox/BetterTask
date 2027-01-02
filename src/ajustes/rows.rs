@@ -102,7 +102,7 @@ pub const SECTIONS: [Section; 4] = [
             row("rapida", "Configuración rápida propia", "Sonido, brillo y notificaciones", Switch, None),
             row("archivos", "Explorador de archivos propio", "Al abrir carpetas desde la barra", Switch, None),
             row("win_e", "Win+E abre el explorador propio", "", Switch, Some("archivos")),
-            row("win_e26", "Permitir Win+E en Windows 26H2", "Cambia un ajuste de Windows; vuelve a entrar", Switch, Some("win_e")),
+            row("win_e26", "Permitir Win+E en Windows 26H2", "Cambia un ajuste de Windows; vuelve a entrar", Switch, Some("archivos")),
         ],
     },
 ];

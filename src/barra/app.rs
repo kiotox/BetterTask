@@ -4109,6 +4109,8 @@ impl State {
             Ev::ExplorerRestarted => {
                 // El Explorador nuevo puede haber soltado Win+E, o haberlo recuperado
                 self.apply_win_e();
+                // Por si aún no había soltado el anterior
+                self.later(T_AREA, 3_000);
                 self.take_over();
                 tray::raise();
                 self.announce_tray = true;
